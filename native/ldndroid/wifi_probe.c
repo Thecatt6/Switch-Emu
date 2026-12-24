@@ -27,6 +27,8 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include "wifi.h"
+
 /* The kernel may OR the attribute type with NLA_F_NESTED / NLA_F_NET_BYTEORDER. */
 static unsigned attr_type(const struct nlattr *a)
 {
@@ -710,6 +712,24 @@ int wifi_probe_report(void)
     }
     if (!sScanCount) printf("  (nessuna rete in cache)\n");
     close(fd);
+
+    printf("\n-- scan LDN (M2: beacon \"Nintendo\" via nl80211) --\n");
+    {
+        struct WifiRoom rooms[8];
+        int found = wifi_scan_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])));
+        if (found < 0) {
+            printf("scan: errore %s\n", strerror(-found));
+        } else if (!found) {
+            printf("nessuna stanza LDN trovata: con la Stanza diretta aperta sulla Switch\n");
+            printf("(Centro Pokémon → Wireless Club) il beacon \"Nintendo\" deve comparire qui.\n");
+        }
+        for (int i = 0; i < found; ++i) {
+            printf("LDN_ROOM %02x%02x%02x%02x%02x%02x ch=%d raw=%s\n",
+                   rooms[i].bssid[0], rooms[i].bssid[1], rooms[i].bssid[2],
+                   rooms[i].bssid[3], rooms[i].bssid[4], rooms[i].bssid[5],
+                   rooms[i].channel, rooms[i].iesHex);
+        }
+    }
 
     printf("\n-- binari di sistema --\n");
     int bins = probe_binaries();
