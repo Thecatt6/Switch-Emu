@@ -2,19 +2,32 @@
  *
  * Talks to the kernel directly (generic netlink, no libnl) so it builds against the NDK with
  * no extra dependencies: resolve the nl80211 family, dump the phys (supported interface types
- * and 2.4 GHz channels) and the current interfaces, then check root and the system binaries
- * the radio layer will shell out to (wpa_supplicant for joining, hostapd for hosting).
+ * and 2.4 GHz channels), the current interfaces (with their kernel driver from sysfs), the
+ * current scan results (SSIDs/channels the radio can actually see), and check root plus the
+ * system binaries the radio layer might use.
+ *
+ * Attribute types are always compared after masking NLA_F_NESTED/NLA_F_NET_BYTEORDER: kernels
+ * flag nested nl80211 attributes inconsistently, and a strict comparison silently dropped
+ * whole attribute trees (v1 of this probe reported "no 2.4 GHz channels" on such a kernel).
  */
 #include "wifi_probe.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
 #include <linux/nl80211.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+/* The kernel may OR the attribute type with NLA_F_NESTED / NLA_F_NET_BYTEORDER. */
+static unsigned attr_type(const struct nlattr *a)
+{
+    return (unsigned) (a->nla_type & NLA_TYPE_MASK);
+}
 
 static const struct nlattr *attr_first(const struct nlmsghdr *nh, size_t headerSize, int *rem)
 {
@@ -22,9 +35,16 @@ static const struct nlattr *attr_first(const struct nlmsghdr *nh, size_t headerS
     return (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN + NLMSG_ALIGN(headerSize));
 }
 
+/* Walks the attributes nested inside `a` (already checked with attr_ok). */
+static const struct nlattr *attr_inner(const struct nlattr *a, int *rem)
+{
+    *rem = (int) (a->nla_len - NLA_HDRLEN);
+    return (const struct nlattr *) ((const char *) a + NLA_HDRLEN);
+}
+
 static const struct nlattr *attr_next(const struct nlattr *a, int *rem)
 {
-    *rem -= NLMSG_ALIGN(a->nla_len);
+    *rem -= NLA_ALIGN(a->nla_len);
     return (const struct nlattr *) ((const char *) a + NLA_ALIGN(a->nla_len));
 }
 
@@ -34,6 +54,11 @@ static int attr_ok(const struct nlattr *a, int rem)
 }
 
 static const void *attr_payload(const struct nlattr *a) { return (const char *) a + NLA_HDRLEN; }
+
+static void attr_u32(const struct nlattr *a, unsigned *out) { memcpy(out, attr_payload(a), sizeof(*out)); }
+
+/* NL80211_FREQUENCY_ATTR_FREQ is documented in MHz; some kernels report kHz. Normalize. */
+static unsigned freq_mhz(unsigned raw) { return raw >= 1000000 ? raw / 1000 : raw; }
 
 /* One generic netlink round trip with a dump request; `parse` runs per returned message. */
 static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struct nlmsghdr *))
@@ -67,28 +92,22 @@ static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struc
     }
 }
 
-static int sAp, sMonitor, sStation, sChannels24;
+static int sAp, sMonitor, sStation, sChannels24, sScanCount;
 
 static void parse_band(const struct nlattr *bandNested)
 {
-    int rem = (int) (bandNested->nla_len - NLA_HDRLEN);
-    const char *base = (const char *) attr_payload(bandNested);
-    for (const struct nlattr *a = (const struct nlattr *) base; attr_ok(a, rem);
-         a = attr_next(a, &rem)) {
-        if (a->nla_type == NL80211_BAND_ATTR_FREQS) {
-            int freqRem = (int) (a->nla_len - NLA_HDRLEN);
-            const char *freqBase = (const char *) attr_payload(a);
-            for (const struct nlattr *f = (const struct nlattr *) freqBase; attr_ok(f, freqRem);
-                 f = attr_next(f, &freqRem)) {
-                if (f->nla_type == NL80211_FREQUENCY_ATTR_FREQ) {
-                    unsigned kHz;
-                    memcpy(&kHz, attr_payload(f), sizeof(kHz));
-                    if (kHz >= 2412000 && kHz <= 2472000) {
-                        ++sChannels24; /* 2.4 GHz, channels 1..11 */
-                        printf("    canale %u (%u MHz)%s\n", (unsigned) ((kHz - 2412000) / 5000 + 1),
-                               kHz / 1000, "");
-                    }
-                }
+    int rem;
+    for (const struct nlattr *a = attr_inner(bandNested, &rem); attr_ok(a, rem); a = attr_next(a, &rem)) {
+        if (attr_type(a) != NL80211_BAND_ATTR_FREQS) continue;
+        int freqRem;
+        for (const struct nlattr *f = attr_inner(a, &freqRem); attr_ok(f, freqRem); f = attr_next(f, &freqRem)) {
+            if (attr_type(f) != NL80211_FREQUENCY_ATTR_FREQ) continue;
+            unsigned raw;
+            attr_u32(f, &raw);
+            unsigned mhz = freq_mhz(raw);
+            if (mhz >= 2412 && mhz <= 2472) { /* 2.4 GHz, channels 1..11 */
+                ++sChannels24;
+                printf("    canale %u (%u MHz)\n", (mhz - 2412) / 5 + 1, mhz);
             }
         }
     }
@@ -101,28 +120,28 @@ static void parse_wiphy(const struct nlmsghdr *nh)
     int rem;
     for (const struct nlattr *a = attr_first(nh, sizeof(struct genlmsghdr), &rem);
          attr_ok(a, rem); a = attr_next(a, &rem)) {
-        switch (a->nla_type) {
+        switch (attr_type(a)) {
         case NL80211_ATTR_WIPHY:
-            memcpy(&index, attr_payload(a), sizeof(index));
+            attr_u32(a, &index);
             break;
         case NL80211_ATTR_WIPHY_NAME:
             snprintf(name, sizeof(name), "%s", (const char *) attr_payload(a));
             break;
         case NL80211_ATTR_SUPPORTED_IFTYPES: {
-            int typeRem = (int) (a->nla_len - NLA_HDRLEN);
-            const char *typeBase = (const char *) attr_payload(a);
-            for (const struct nlattr *t = (const struct nlattr *) typeBase; attr_ok(t, typeRem);
+            int typeRem;
+            for (const struct nlattr *t = attr_inner(a, &typeRem); attr_ok(t, typeRem);
                  t = attr_next(t, &typeRem)) {
-                if (t->nla_type == NL80211_IFTYPE_AP) sAp = 1;
-                if (t->nla_type == NL80211_IFTYPE_MONITOR) sMonitor = 1;
-                if (t->nla_type == NL80211_IFTYPE_STATION) sStation = 1;
+                unsigned type;
+                attr_u32(t, &type);
+                if (type == NL80211_IFTYPE_AP) sAp = 1;
+                if (type == NL80211_IFTYPE_MONITOR) sMonitor = 1;
+                if (type == NL80211_IFTYPE_STATION) sStation = 1;
             }
             break;
         }
         case NL80211_ATTR_WIPHY_BANDS: {
-            int bandRem = (int) (a->nla_len - NLA_HDRLEN);
-            const char *bandBase = (const char *) attr_payload(a);
-            for (const struct nlattr *b = (const struct nlattr *) bandBase; attr_ok(b, bandRem);
+            int bandRem;
+            for (const struct nlattr *b = attr_inner(a, &bandRem); attr_ok(b, bandRem);
                  b = attr_next(b, &bandRem)) {
                 parse_band(b);
             }
@@ -136,6 +155,21 @@ static void parse_wiphy(const struct nlmsghdr *nh)
            sAp ? "sì" : "no", sMonitor ? "sì" : "no", sStation ? "sì" : "no");
 }
 
+static void print_driver(const char *ifname)
+{
+    char path[160];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/device/uevent", ifname);
+    FILE *file = fopen(path, "r");
+    if (!file) return;
+    char line[256];
+    while (fgets(line, sizeof(line), file)) {
+        if (!strncmp(line, "DRIVER=", 7)) {
+            printf("    driver: %s", line); /* the line keeps its \n */
+        }
+    }
+    fclose(file);
+}
+
 static void parse_interface(const struct nlmsghdr *nh)
 {
     char name[64] = "?";
@@ -143,21 +177,68 @@ static void parse_interface(const struct nlmsghdr *nh)
     int rem;
     for (const struct nlattr *a = attr_first(nh, sizeof(struct genlmsghdr), &rem);
          attr_ok(a, rem); a = attr_next(a, &rem)) {
-        switch (a->nla_type) {
+        switch (attr_type(a)) {
         case NL80211_ATTR_IFNAME:
             snprintf(name, sizeof(name), "%s", (const char *) attr_payload(a));
             break;
         case NL80211_ATTR_IFTYPE:
-            memcpy(&type, attr_payload(a), sizeof(type));
+            attr_u32(a, &type);
             break;
         case NL80211_ATTR_WIPHY:
-            memcpy(&phy, attr_payload(a), sizeof(phy));
+            attr_u32(a, &phy);
             break;
         default:
             break;
         }
     }
     printf("  %s (phy%u, tipo %u)\n", name, phy, type);
+    print_driver(name);
+}
+
+static void parse_bss(const struct nlmsghdr *nh)
+{
+    if (sScanCount >= 15) return; /* keep the report readable */
+    int rem;
+    for (const struct nlattr *a = attr_first(nh, sizeof(struct genlmsghdr), &rem);
+         attr_ok(a, rem); a = attr_next(a, &rem)) {
+        if (attr_type(a) != NL80211_ATTR_BSS) continue;
+        unsigned freq = 0;
+        const uint8_t *bssid = NULL, *ies = NULL;
+        size_t iesLength = 0;
+        int bssRem;
+        for (const struct nlattr *b = attr_inner(a, &bssRem); attr_ok(b, bssRem); b = attr_next(b, &bssRem)) {
+            switch (attr_type(b)) {
+            case NL80211_BSS_FREQUENCY:
+                attr_u32(b, &freq);
+                break;
+            case NL80211_BSS_BSSID:
+                bssid = attr_payload(b);
+                break;
+            case NL80211_BSS_INFORMATION_ELEMENTS:
+                ies = attr_payload(b);
+                iesLength = (size_t) (b->nla_len - NLA_HDRLEN);
+                break;
+            default:
+                break;
+            }
+        }
+        char ssid[33] = "(nascosto)";
+        if (ies && iesLength >= 2 && ies[0] == 0 && ies[1] <= 32 && ies[1] > 0) {
+            memcpy(ssid, ies + 2, ies[1]);
+            ssid[ies[1]] = 0;
+        }
+        const uint8_t *mac = bssid ? bssid : (const uint8_t *) "\0\0\0\0\0\0";
+        unsigned mhz = freq_mhz(freq);
+        if (mhz >= 2412 && mhz <= 2472) {
+            printf("  %02x:%02x:%02x:%02x:%02x:%02x  canale %u (%u MHz)  \"%s\"  IEs %zu B\n",
+                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                   (mhz - 2412) / 5 + 1, mhz, ssid, iesLength);
+        } else {
+            printf("  %02x:%02x:%02x:%02x:%02x:%02x  %u MHz  \"%s\"  IEs %zu B\n",
+                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], mhz, ssid, iesLength);
+        }
+        ++sScanCount;
+    }
 }
 
 static int nl80211_family_id(int fd)
@@ -190,13 +271,29 @@ static int nl80211_family_id(int fd)
     int rem;
     for (const struct nlattr *a = attr_first(nh, sizeof(struct genlmsghdr), &rem);
          attr_ok(a, rem); a = attr_next(a, &rem)) {
-        if (a->nla_type == CTRL_ATTR_FAMILY_ID) {
+        if (attr_type(a) == CTRL_ATTR_FAMILY_ID) {
             unsigned short id;
             memcpy(&id, attr_payload(a), sizeof(id));
             return id;
         }
     }
     return -ENOENT;
+}
+
+static void scan_hw_dirs(const char *needle)
+{
+    static const char *const dirs[] = {"/system/bin/hw", "/vendor/bin/hw", "/system/bin", "/vendor/bin"};
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+        DIR *dir = opendir(dirs[i]);
+        if (!dir) continue;
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            if (strstr(entry->d_name, needle)) {
+                printf("    %s/%s\n", dirs[i], entry->d_name);
+            }
+        }
+        closedir(dir);
+    }
 }
 
 static int probe_binaries(void)
@@ -206,16 +303,25 @@ static int probe_binaries(void)
     } bins[] = {
         {"/system/bin/wpa_supplicant", "wpa_supplicant (joiner)"},
         {"/vendor/bin/wpa_supplicant", "wpa_supplicant vendor (joiner)"},
+        {"/system/bin/hw/wpa_supplicant", "wpa_supplicant hw (joiner)"},
+        {"/vendor/bin/hw/wpa_supplicant", "wpa_supplicant hw vendor (joiner)"},
         {"/system/bin/hostapd", "hostapd (host)"},
         {"/vendor/bin/hostapd", "hostapd vendor (host)"},
+        {"/system/bin/hw/hostapd", "hostapd hw (host)"},
+        {"/vendor/bin/hw/hostapd", "hostapd hw vendor (host)"},
         {"/system/bin/iw", "iw (diagnostica)"},
+        {"/vendor/bin/iw", "iw vendor (diagnostica)"},
     };
     int any = 0;
     for (unsigned i = 0; i < sizeof(bins) / sizeof(bins[0]); ++i) {
         int present = access(bins[i].path, 0 /* F_OK */) == 0;
-        printf("  %-34s %s\n", bins[i].path, present ? "presente" : "assente");
+        printf("  %-36s %s\n", bins[i].path, present ? "presente" : "assente");
         any |= present;
     }
+    printf("  ricerca per nome (wpa):\n");
+    scan_hw_dirs("wpa");
+    printf("  ricerca per nome (hostapd):\n");
+    scan_hw_dirs("hostapd");
     return any;
 }
 
@@ -246,22 +352,29 @@ int wifi_probe_report(void)
     printf("\n-- interfacce esistenti --\n");
     error = nl80211_dump(fd, family, NL80211_CMD_GET_INTERFACE, parse_interface);
     if (error) printf("GET_INTERFACE: errore %s\n", strerror(-error));
+    printf("\n-- reti visibili (scan corrente, prime 15) --\n");
+    sScanCount = 0;
+    error = nl80211_dump(fd, family, NL80211_CMD_GET_SCAN, parse_bss);
+    if (error) printf("GET_SCAN: errore %s\n", strerror(-error));
+    if (!sScanCount) printf("  (nessuna rete in cache: attiva il Wi-Fi e riprova)\n");
     close(fd);
 
     printf("\n-- binari di sistema --\n");
     probe_binaries();
 
     printf("\n-- verdetto --\n");
-    printf("2.4 GHz canali 1-11: %s\n", sChannels24 ? "sì" : "no");
+    printf("2.4 GHz canali 1-11: %s (%u trovati)\n", sChannels24 ? "sì" : "no", sChannels24);
     if (sAp && sChannels24) {
-        printf("modalità host (AP): possibile (l'advertisement custom resta da verificare)\n");
+        printf("modalità host (AP): possibile (advertisement nei beacon: da verificare sul campo)\n");
     } else {
         printf("modalità host (AP): NON possibile su questa radio\n");
     }
     if (sMonitor) {
         printf("modalità joiner (scan beacon custom): probabile (da verificare sul campo)\n");
     } else {
-        printf("modalità joiner: solo via scan standard/iw (limitata)\n");
+        printf("modalità joiner: solo via scan standard (limitata)\n");
     }
+    printf("hostapd/wpa_supplicant: se assenti non bloccano nulla — il demone userà nl80211 diretto\n");
+    printf("(START_AP / CONNECT) oppure binari statici nell'APK.\n");
     return (sAp || sMonitor) && sChannels24 ? 0 : 1;
 }
