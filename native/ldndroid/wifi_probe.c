@@ -72,10 +72,10 @@ static void print_netlink_message(const struct nlmsghdr *nh)
     printf("    msg: type=%u flags=0x%x len=%u  payload:", nh->nlmsg_type, nh->nlmsg_flags,
            nh->nlmsg_len);
     const unsigned char *bytes = (const unsigned char *) nh;
-    for (unsigned i = 0; i < nh->nlmsg_len && i < 64; ++i) {
+    for (unsigned i = 0; i < nh->nlmsg_len && i < 200; ++i) {
         printf(" %02x", bytes[i]);
     }
-    printf("%s\n", nh->nlmsg_len > 64 ? " …" : "");
+    printf("%s\n", nh->nlmsg_len > 200 ? " …" : "");
 }
 
 static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struct nlmsghdr *))
@@ -111,22 +111,74 @@ static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struc
 }
 
 static int sAp, sMonitor, sStation, sChannels24, sScanCount;
+static int sIftypeSeen[13]; /* NL80211_IFTYPE_* 0..12 */
 
-static void parse_band(const struct nlattr *bandNested)
+static const char *iftype_name(unsigned type)
+{
+    switch (type) {
+    case 1: return "ADHOC";
+    case 2: return "STATION";
+    case 3: return "AP";
+    case 4: return "AP_VLAN";
+    case 5: return "WDS";
+    case 6: return "MONITOR";
+    case 7: return "MESH_POINT";
+    case 8: return "P2P_CLIENT";
+    case 9: return "P2P_GO";
+    case 10: return "P2P_DEVICE";
+    case 12: return "NAN";
+    default: return "?";
+    }
+}
+
+/* The kernel sends each supported iftype as a FLAG attribute (nla_put_flag: len 4, no
+ * payload, the iftype IS the attribute type) — some kernels add the u32 as payload.
+ * Reading the payload unconditionally reads the header itself: the v4 parser bug that
+ * hid the supported modes on the scsc_wlbt radio. */
+static void note_iftype(const struct nlattr *t)
+{
+    unsigned type = attr_type(t);
+    if (t->nla_len >= 8) {
+        attr_u32(t, &type);
+    }
+    if (type < sizeof(sIftypeSeen) / sizeof(sIftypeSeen[0])) {
+        if (!sIftypeSeen[type]) {
+            sIftypeSeen[type] = 1;
+            printf("    iftype %u = %s\n", type, iftype_name(type));
+        }
+        if (type == NL80211_IFTYPE_AP) sAp = 1;
+        if (type == NL80211_IFTYPE_MONITOR) sMonitor = 1;
+        if (type == NL80211_IFTYPE_STATION) sStation = 1;
+    }
+}
+
+/* Frequency entries may be plain u32 attrs or re-wrapped in type-0 nested attrs (as this
+ * Samsung scsc_wlbt driver/kernel does): scan every 4-byte aligned word of the FREQS
+ * payload for MHz values instead of trusting the attribute structure. */
+static void scan_freqs(const struct nlattr *freqs)
 {
     int rem;
-    for (const struct nlattr *a = attr_inner(bandNested, &rem); attr_ok(a, rem); a = attr_next(a, &rem)) {
-        if (attr_type(a) != NL80211_BAND_ATTR_FREQS) continue;
-        int freqRem;
-        for (const struct nlattr *f = attr_inner(a, &freqRem); attr_ok(f, freqRem); f = attr_next(f, &freqRem)) {
-            if (attr_type(f) != NL80211_FREQUENCY_ATTR_FREQ) continue;
+    for (const struct nlattr *f = attr_inner(freqs, &rem); attr_ok(f, rem); f = attr_next(f, &rem)) {
+        const char *payload = attr_payload(f);
+        size_t length = (size_t) (f->nla_len - NLA_HDRLEN);
+        for (size_t offset = 0; offset + 4 <= length; offset += 4) {
             unsigned raw;
-            attr_u32(f, &raw);
+            memcpy(&raw, payload + offset, sizeof(raw));
             unsigned mhz = freq_mhz(raw);
             if (mhz >= 2412 && mhz <= 2472) { /* 2.4 GHz, channels 1..11 */
                 ++sChannels24;
                 printf("    canale %u (%u MHz)\n", (mhz - 2412) / 5 + 1, mhz);
             }
+        }
+    }
+}
+
+static void parse_band(const struct nlattr *bandNested)
+{
+    int rem;
+    for (const struct nlattr *a = attr_inner(bandNested, &rem); attr_ok(a, rem); a = attr_next(a, &rem)) {
+        if (attr_type(a) == NL80211_BAND_ATTR_FREQS) {
+            scan_freqs(a);
         }
     }
 }
@@ -149,11 +201,7 @@ static void parse_wiphy(const struct nlmsghdr *nh)
             int typeRem;
             for (const struct nlattr *t = attr_inner(a, &typeRem); attr_ok(t, typeRem);
                  t = attr_next(t, &typeRem)) {
-                unsigned type;
-                attr_u32(t, &type);
-                if (type == NL80211_IFTYPE_AP) sAp = 1;
-                if (type == NL80211_IFTYPE_MONITOR) sMonitor = 1;
-                if (type == NL80211_IFTYPE_STATION) sStation = 1;
+                note_iftype(t);
             }
             break;
         }
@@ -609,6 +657,7 @@ int wifi_probe_report(void)
 
     printf("\n-- radio (nl80211) --\n");
     sAp = sMonitor = sStation = sChannels24 = 0;
+    memset(sIftypeSeen, 0, sizeof(sIftypeSeen));
     int error = nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
     if (error) printf("GET_WIPHY: errore %s\n", strerror(-error));
     if (!sAp && !sMonitor && !sStation && !sChannels24) {

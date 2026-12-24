@@ -79,12 +79,14 @@ statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disabl
   standard è disponibile sul tuo dispositivo
 - ✅ probe v1: **AP, monitor e station supportati dalla radio** (esattamente le capability che
   servono, come un ESP32)
-- ⚠️ probe v2/v3 (Galaxy A53 5G, SM-A536B, Exynos 1280, kernel 5.10 android12): **CapEff pieno**
-  (CAP_NET_ADMIN sì) e
-  **TRIGGER_SCAN accettato** → il percorso *comandi* nl80211 funziona; ma il percorso *dump*
-  (GET_WIPHY/GET_INTERFACE) torna con messaggi privi di attributi. Il probe v4 diagnostica così:
-  byte grezzi dei messaggi, GET singolo non-dump, **split dump** (il percorso che usa `iw phy`,
-  notoriamente l'unico completo su alcuni driver Qualcomm), contesto SELinux e stato interfaccia
+- ⚠️→✅ probe v4 (Galaxy A53 5G, SM-A536B, Exynos 1280, driver **`scsc_wlbt`** Samsung WLBTA,
+  SELinux `u:r:ksu:s0`, CapEff pieno): **TRIGGER_SCAN accettato** e — decodificando i byte grezzi
+  dei messaggi — **il dump NON era vuoto**: contiene `SUPPORTED_IFTYPES` (attr 32) come **flag**
+  (iftype = tipo dell'attributo, ADHOC/STATION/**AP** visibili +3 oltre il troncamento) e
+  `WIPHY_BANDS` (attr 22) con le frequenze. Il parser v4 leggeva i flag come valori u32 (bug:
+  leggeva l'header stesso) e si aspettava annidamenti più semplici. Probe v5: gestione flag-style
+  degli iftypes + scansione euristica delle frequenze nelle bande (le entrate sono ri-avvolte in
+  attr annidati tipo 0 da questo driver). **Verdetto atteso: la radio supporta la modalità AP!**
 - ✅ dalla build con `useLegacyPackaging`: **non serve più copiare `libldndroid.so` a mano** —
   l'installazione estrae le librerie native in `nativeLibraryDir` e il demone è subito eseguibile
 
