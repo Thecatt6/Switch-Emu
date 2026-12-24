@@ -11,8 +11,8 @@ tramite GitHub Actions.
 
 > ⚠️ **Serve un ESP32** (consigliato ESP32-S3, ~10 €) collegato al telefono via USB-C OTG:
 > è la "radio" che parla il protocollo wireless della Switch. Il root **non serve** per questa via.
-> (La possibilità di usare il Wi-Fi del telefono senza ESP32, sfruttando il root, è analizzata in
-> [docs/04-root-wifi.md](docs/04-root-wifi.md).)
+> (La via **senza ESP32** con root — `ldndroid`, il Wi-Fi del telefono come radio — è **iniziata**:
+> demo e stato in [docs/06-ldn-nativo.md](docs/06-ldn-nativo.md) e `native/ldndroid/`.)
 
 ## Cosa c'è nella repo
 
@@ -20,7 +20,9 @@ tramite GitHub Actions.
 |---|---|
 | `android/` | L'app Android (front-end + JNI), adattata da `mGBA_LDN`, pacchetto `io.switchemu.gba` |
 | `mgba/` | Submodule → `Gr3nSkyDragon/mgba_LDN` pinnato al tag `release_v4.8` (core mGBA con LDN) |
+| `native/ldndroid/` | **LDN nativo (sperimentale)**: demone con root che parla il protocollo LDN via Wi-Fi del telefono, senza ESP32 — vedi [docs/06-ldn-nativo.md](docs/06-ldn-nativo.md) |
 | `scripts/build-core-android.sh` | Compila il core mGBA per Android (versione POSIX dello script upstream) |
+| `scripts/build-ldndroid.sh` | Compila il demone `ldndroid` e lo mette nell'APK come `libldndroid.so` |
 | `.github/workflows/build-apk.yml` | Compila l'APK su GitHub Actions ad ogni push |
 | `docs/` | Guide in italiano: setup, build, procedure di scambio, via con root |
 

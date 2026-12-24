@@ -1,0 +1,85 @@
+# LDN nativo: scambi senza ESP32, solo telefono (root)
+
+**Stato: in costruzione.** Questa doc descrive il progetto avviato in `native/ldndroid/`: usarlo
+richiede che la parte radio sia completata (piano di seguito). La via certa oggi resta l'ESP32
+(`docs/01-guida-rapida.md`).
+
+## Perché è fattibile (e cosa fa l'ESP32 in realtà)
+
+Dal firmware GB-Link (`firmware/common/ldn_host.c`, `ldn_probe.c`, `ldn_keys.h`) emerge il modello
+radio di LDN, molto più standard di quanto si pensi:
+
+| Ruolo | ESP32 (firmware) | Significato |
+|---|---|---|
+| **Host** | `WIFI_MODE_AP` + beacon custom via `esp_wifi_80211_tx(WIFI_IF_AP, frame, 24+len, true)` | soft-AP: la rete esiste davvero, i beacon contengono l'advertisement LDN |
+| **Joiner** | `WIFI_MODE_STA` + `esp_wifi_set_channel` + associazione standard | il joiner **si associa come uno station Wi-Fi normale** all'host |
+| **Dati** | frame `LDN_UDP` / tipi 4-5 del protocollo seriale | il traffico LDN viaggia come **datagram UDP** su IPv4 (indirizzi tipo `169.254.S.x`) |
+| **Chiavi** | `ldn_keys.c`: master → kek → generation → SHA256, chiave **CCMP** della rete | cifratura WPA2-CCMP con chiavi derivate dalle `prod.keys` |
+
+Cioè: **LDN = associazione Wi-Fi standard + advertisement nei beacon + UDP + CCMP con chiavi derivate.**
+Nulla richiede API radio esotiche: serve controllo su AP/associazione/chiavi — che su Android con
+root si ha con gli strumenti già presenti nel sistema.
+
+## Architettura scelta: "ESP32 software"
+
+Il demone `ldndroid` gira con root sul telefono e **impersona la board ESP32** verso l'emulatore:
+stesso protocollo seriale documentato (frame COBS + comandi testuali `LDN_*` + datagram UDP).
+Il core mGBA non cambia una riga: `Esp32SerialSetOps` è già una seam, e il bridge JNI esistente
+(`read`/`write`/`present` via `Native.setUsbLink`) viene puntato a un socket invece che all'USB
+(`DaemonLink.java`). Nuova modalità app: **"LDN nativo (root)"** nel menu Wireless adapter.
+
+```
+Emulatore (core mGBA, invariato) → Esp32SerialSetOps → JNI → DaemonLink.java
+    → socket TCP loopback (default 54242) → ldndroid (root) → radio nl80211/hostapd/wpa_supplicant → Switch
+```
+
+Perché un demone separato e non tutto in-process: le operazioni radio (nl80211, hostapd,
+wpa_supplicant, cambio canale) richiedono **CAP_NET_ADMIN**; l'app gira con il suo UID e il root
+Magisk arriva eseguendo `su`. Il demone parte via `su -c <nativeLibraryDir>/libldndroid.so serve`
+(ship nell'APK come `libldndroid.so`), l'app vi si collega su loopback.
+
+## Mappatura esp_wifi → Android/Linux
+
+| Firmware (esp_wifi) | Android con root | Note |
+|---|---|---|
+| `esp_wifi_set_mode(WIFI_MODE_AP)` + config | **hostapd** con config generata dal demone (SSID/chiave/canale/vendor IEs) | `/system/bin/hostapd` o `/vendor/bin/hostapd` su molti dispositivi; altrimenti binario statico nell'APK |
+| beacon custom `esp_wifi_80211_tx` | `vendor_elements=` di hostapd (l'advertisement è una serie di IEs nel beacon) — da verificare sul campo; piano B: interfacce AP+monitor affiancate e injection | il formato dell'advertisement è in `ldn_host.c` (`ldn_host_encode_advertisement`) |
+| `esp_wifi_set_channel` | `hostapd channel=` (host) / `iw dev wlan0 set channel` (joiner scan) | canali 1/6/11 |
+| scan + `ldn_probe.c` (beacon custom RX) | `iw dev wlan0 scan` (vendor IEs nel dump) o monitor mode | root richiesto |
+| associazione joiner + CCMP | **wpa_supplicant** con config generata (PSK = chiave di rete derivata) | `wpa_supplicant` esiste sempre in Android; da fermare prima l'istanza di sistema |
+| UDP su `169.254.S.x` | socket UDP normali nel demone | assegnazione IP: DHCP dell'AP o statico |
+| `ldn_keys.c` (key ladder) | port del codice in `native/ldndroid/` (AGPL) + `prod.keys` caricate via `LDN_KEY` | le chiavi restano solo sul dispositivo |
+
+## Licenze
+
+Il protocollo seriale lato mGBA è MPL-2.0 e documentato (`mgba/src/gba/sio/esp32/esp32-wire.h`).
+Il codice **derivato** dal firmware GB-Link (`ldn_wire.c` oggi; i moduli chiavi/adv in futuro) è
+**AGPL-3.0** e vive solo in `native/ldndroid/` (vedi `LICENSE.md` lì): il resto della repo resta MPL-2.0.
+
+## Stato e piano (milestone)
+
+| M | Cosa | Stato |
+|---|---|---|
+| M0 | Demone + protocollo seriale E2E (HELLO/BEGIN/KEYS/DONE/sessioni, testato da client esterno) | ✅ fatto |
+| M0 | App: modalità "LDN nativo (root)", `DaemonLink` via `su`, binario nell'APK | ✅ fatto |
+| M0 | `ldndroid probe`: root, phys/mode/canali via nl80211, binari di sistema | ✅ fatto |
+| M1 | **Probe reale sul tuo telefono**: `adb push` + `su -c ./ldndroid probe` → il verdetto decidesse tutto | ⏳ serve hardware |
+| M2 | **Joiner**: scan beacon (vendor IEs) + wpa_supplicant assoc + UDP → *primo test contro una Switch che hosta* | ⏳ |
+| M3 | **Host**: hostapd + advertisement (vendor_elements) + DHCP + UDP | ⏳ |
+| M4 | Chiavi: port `ldn_keys.c` (key ladder CCMP) + auth (`ldn_auth_*`) + secure storage | ⏳ |
+| M5 | Scambio completo Rosso Fuoco ↔ Switch, solo telefono | ⏳ |
+
+Rischi noti: il supporto AP/monitor/injection varia per **chip** (Qualcomm/MediaTek/Broadcom) — il
+probe M1 dice subito cosa è possibile; hostapd assente su alcuni build (si shippa un binario
+statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disable` o `stop`).
+
+## Provare subito il probe sul tuo telefono
+
+```sh
+./scripts/build-ldndroid.sh --host   # o arm64-v8a per il binario Android
+adb push native/ldndroid/bin/arm64-v8a/ldndroid /data/local/tmp/
+adb shell "su -c 'chmod +x /data/local/tmp/ldndroid && /data/local/tmp/ldndroid probe'"
+```
+
+Manda l'output: con quello capiamo chip, modalità supportate e binari disponibili, e si sceglie
+il percorso M2/M3 più adatto (e se serve un binario hostapd custom).

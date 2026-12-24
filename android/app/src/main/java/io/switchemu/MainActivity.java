@@ -46,12 +46,14 @@ public class MainActivity extends Activity implements UsbLink.Logger {
     private static final int[] DEFAULT_COLORS = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
     private static final int ADAPTER_OFF = 0;
     private static final int ADAPTER_ESP32 = 1; // the game decides: Virtual Console link, cable wrapper (Ruby/Sapphire) or wireless adapter
+    private static final int ADAPTER_LDN = 2; // LDN nativo (root): the ldndroid daemon speaks the ESP32 serial protocol over a local socket
 
     private GameView gameView;
     private Emulator emulator;
     private TextView status;
     private UsbManager usbManager;
     private UsbLink usbLink;
+    private DaemonLink daemonLink;
     private SharedPreferences prefs;
     private File traceFile;
     private int adapter = ADAPTER_OFF;
@@ -109,6 +111,8 @@ public class MainActivity extends Activity implements UsbLink.Logger {
         setupFolders();
 
         usbLink = new UsbLink(this);
+        daemonLink = new DaemonLink(this, new File(getApplicationInfo().nativeLibraryDir, "libldndroid.so").getPath(),
+                DaemonLink.DEFAULT_PORT);
         Native.setUsbLink(usbLink);
         Native.setTrace(traceFile.getAbsolutePath());
 
@@ -149,7 +153,7 @@ public class MainActivity extends Activity implements UsbLink.Logger {
             registerReceiver(usbReceiver, filter);
         }
 
-        adapter = Math.min(prefs.getInt("adapter", ADAPTER_OFF), ADAPTER_ESP32); // (an older build had a separate cable adapter, 2)
+        adapter = Math.min(prefs.getInt("adapter", ADAPTER_OFF), ADAPTER_LDN); // (an older build had a separate cable adapter, 2)
         showFps = prefs.getBoolean("showFps", true);
         showFrameCounter = prefs.getBoolean("showFrameCounter", false);
         colorMode = Math.min(prefs.getInt("colorMode", GameView.MODE_ORIGINAL), GameView.MODE_NAMES.length - 1); // (an older build had a sixth mode)
@@ -373,11 +377,14 @@ public class MainActivity extends Activity implements UsbLink.Logger {
     }
 
     private void applyAdapter() {
+        // The LDN nativo mode uses the ESP32 backend too (the daemon speaks the same serial
+        // protocol over a local socket): only the Java link object changes.
+        Native.setUsbLink(adapter == ADAPTER_LDN ? daemonLink : usbLink);
         if (!emulator.isLoaded()) {
             return;
         }
         synchronized (emulator.lock) {
-            Native.setAdapter(adapter);
+            Native.setAdapter(adapter == ADAPTER_LDN ? ADAPTER_ESP32 : adapter);
         }
     }
 
@@ -394,7 +401,12 @@ public class MainActivity extends Activity implements UsbLink.Logger {
                 if (parts.length() > 0) {
                     parts.append("  |  ");
                 }
-                parts.append(usbLink.isOpen() ? "ESP32 connected" : "ESP32 not connected (plug it into the USB port)");
+                if (adapter == ADAPTER_LDN) {
+                    parts.append(daemonLink.isOpen() ? "LDN nativo: demone attivo"
+                            : "LDN nativo: demone spento (menu → Connect adapter)");
+                } else {
+                    parts.append(usbLink.isOpen() ? "ESP32 connected" : "ESP32 not connected (plug it into the USB port)");
+                }
             }
             text = parts.toString();
         }
@@ -408,7 +420,7 @@ public class MainActivity extends Activity implements UsbLink.Logger {
     // ---- menu ----
 
     private void showMenu() {
-        String[] items = {"Open ROM", "Import save", "Export save", "Reset", "Wireless adapter", "Connect ESP32", "Display settings",
+        String[] items = {"Open ROM", "Import save", "Export save", "Reset", "Wireless adapter", "Connect adapter", "Display settings",
                 "Save diagnostic log", "About"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setItems(items, (dialog, which) -> {
             switch (which) {
@@ -432,7 +444,11 @@ public class MainActivity extends Activity implements UsbLink.Logger {
                     chooseAdapter();
                     break;
                 case 5:
-                    connectUsb(true);
+                    if (adapter == ADAPTER_LDN) {
+                        connectDaemon(true);
+                    } else {
+                        connectUsb(true);
+                    }
                     break;
                 case 6:
                     displaySettings();
@@ -919,14 +935,22 @@ public class MainActivity extends Activity implements UsbLink.Logger {
     }
 
     private void chooseAdapter() {
-        String[] names = {"Off", "ESP32"};
+        String[] names = {"Off", "ESP32", "LDN nativo (root)"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Wireless adapter")
                 .setSingleChoiceItems(names, adapter, (dialog, which) -> {
+                    int previous = adapter;
                     adapter = which;
                     prefs.edit().putInt("adapter", adapter).apply();
+                    if (previous == ADAPTER_LDN && adapter != ADAPTER_LDN) {
+                        daemonLink.close();
+                    }
                     applyAdapter();
                     if (adapter != ADAPTER_OFF) {
-                        connectUsb(true);
+                        if (adapter == ADAPTER_LDN) {
+                            connectDaemon(true);
+                        } else {
+                            connectUsb(true);
+                        }
                     }
                     refreshStatus();
                     dialog.dismiss();
@@ -1205,6 +1229,30 @@ public class MainActivity extends Activity implements UsbLink.Logger {
             }
         }
         refreshStatus();
+    }
+
+    // ---- LDN nativo (root) ----
+
+    /** Starts the ldndroid daemon via su and connects the app to it. Worker thread: su and the
+     * socket can take a few seconds. */
+    private void connectDaemon(boolean verbose) {
+        if (daemonLink.isOpen()) {
+            return;
+        }
+        new Thread(() -> {
+            boolean started = daemonLink.open();
+            if (started) {
+                toast("Demone LDN attivo");
+                if (emulator.isLoaded() && adapter == ADAPTER_LDN) {
+                    synchronized (emulator.lock) {
+                        Native.usbConnected();
+                    }
+                }
+            } else if (verbose) {
+                toast("Demone LDN non avviato: serve il root (su) concesso all'app");
+            }
+            refreshStatus();
+        }, "ldn-daemon").start();
     }
 
     @Override

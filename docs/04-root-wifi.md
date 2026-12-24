@@ -1,6 +1,8 @@
 # E il root? Usare il Wi-Fi del telefono senza ESP32
 
-*(stato: analisi e piano — **non ancora implementato**)*
+*(aggiornamento: il progetto è **iniziato** — vedi [`native/ldndroid/`](../native/ldndroid/) e
+[docs/06-ldn-nativo.md](06-ldn-nativo.md), con demone, app e probe già funzionanti e la parte
+radio in costruzione. Questa doc resta l'analisi di fondo.)*
 
 ## Come fa iOS
 
