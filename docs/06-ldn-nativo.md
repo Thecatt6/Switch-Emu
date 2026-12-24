@@ -79,7 +79,8 @@ statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disabl
   standard è disponibile sul tuo dispositivo
 - ✅ probe v1: **AP, monitor e station supportati dalla radio** (esattamente le capability che
   servono, come un ESP32)
-- ⚠️ probe v2/v3 (Galaxy A52s 5G, kernel 5.10 qcacld): **CapEff pieno** (CAP_NET_ADMIN sì) e
+- ⚠️ probe v2/v3 (Galaxy A53 5G, SM-A536B, Exynos 1280, kernel 5.10 android12): **CapEff pieno**
+  (CAP_NET_ADMIN sì) e
   **TRIGGER_SCAN accettato** → il percorso *comandi* nl80211 funziona; ma il percorso *dump*
   (GET_WIPHY/GET_INTERFACE) torna con messaggi privi di attributi. Il probe v4 diagnostica così:
   byte grezzi dei messaggi, GET singolo non-dump, **split dump** (il percorso che usa `iw phy`,

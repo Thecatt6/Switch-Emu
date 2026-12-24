@@ -305,8 +305,8 @@ static int nl80211_single(int fd, int familyId, int cmd, int attrType, const voi
     }
 }
 
-/* Split wiphy dump, the code path `iw phy` uses: some vendor drivers (notably Qualcomm's
- * qcacld-3.0) fill in the full attribute set only here. */
+/* Split wiphy dump, the code path `iw phy` uses: some vendor drivers fill in the full
+ * attribute set only here. */
 static int nl80211_split_dump(int fd, int familyId, void (*parse)(const struct nlmsghdr *))
 {
     struct {
