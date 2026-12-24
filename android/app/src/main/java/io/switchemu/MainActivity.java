@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -490,10 +492,23 @@ public class MainActivity extends Activity implements UsbLink.Logger {
                         + "\n\nServe il root (su) concesso all'app; senza root la parte radio LDN non può partire.";
             }
             final String report = output;
+            final String shown = report.length() > 3800 ? report.substring(0, 3800) + "\n… (troncato)" : report;
             runOnUiThread(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Probe Wi-Fi (ldndroid)")
-                    .setMessage(report.length() > 3800 ? report.substring(0, 3800) + "\n… (troncato)" : report)
+                    .setMessage(shown)
                     .setPositiveButton("OK", null)
+                    .setNeutralButton("Copia", (dialog, which) -> {
+                        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        // the full report, not the truncated one shown on screen
+                        clipboard.setPrimaryClip(ClipData.newPlainText("ldndroid probe", report));
+                        toast("Report copiato negli appunti (" + report.length() + " caratteri)");
+                    })
+                    .setNegativeButton("Condividi", (dialog, which) -> {
+                        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_SUBJECT, "ldndroid probe")
+                                .putExtra(Intent.EXTRA_TEXT, report);
+                        startActivity(Intent.createChooser(send, "Condividi il report"));
+                    })
                     .show());
             android.util.Log.i("switchemu", "wifiProbe:\n" + report);
         }, "wifi-probe").start();
