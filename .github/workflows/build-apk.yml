@@ -45,6 +45,13 @@ jobs:
       - name: Build APK
         run: cd android && gradle --no-daemon assembleDebug
 
+      - name: Upload standalone daemon (for adb, no toolchain needed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ldndroid-arm64
+          path: native/ldndroid/bin/arm64-v8a/ldndroid
+          if-no-files-found: error
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

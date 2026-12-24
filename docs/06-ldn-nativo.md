@@ -73,13 +73,29 @@ Rischi noti: il supporto AP/monitor/injection varia per **chip** (Qualcomm/Media
 probe M1 dice subito cosa è possibile; hostapd assente su alcuni build (si shippa un binario
 statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disable` o `stop`).
 
-## Provare subito il probe sul tuo telefono
+## Provare subito il probe sul tuo telefono — niente da compilare
+
+**Non serve il PC** (né JDK/NDK): il workflow compila già tutto. Due strade:
+
+### A) Solo telefono, zero adb (consigliata)
+
+1. Scarica l'APK dall'artefatto **`Switch-Emu-android-apk`** (tab Actions) e installalo.
+2. Apri l'app → menu ☰ → **Wi-Fi probe (LDN nativo)** → concedi il root quando su lo chiede.
+3. Il report appare in una finestra: copialo e mandamelo.
+
+### B) Con adb ma senza toolchain
+
+1. Scarica l'artefatto **`ldndroid-arm64`** dal workflow (il binario già compilato per il telefono).
+2. Sul PC serve solo adb (niente SDK/NDK/JDK):
 
 ```sh
-./scripts/build-ldndroid.sh --host   # o arm64-v8a per il binario Android
-adb push native/ldndroid/bin/arm64-v8a/ldndroid /data/local/tmp/
+unzip ldndroid-arm64.zip
+adb push ldndroid /data/local/tmp/
 adb shell "su -c 'chmod +x /data/local/tmp/ldndroid && /data/local/tmp/ldndroid probe'"
 ```
+
+(È lo stesso binario che l'APK porta dentro come `libldndroid.so`; la via A usa quello e non
+richiede nulla.)
 
 Manda l'output: con quello capiamo chip, modalità supportate e binari disponibili, e si sceglie
 il percorso M2/M3 più adatto (e se serve un binario hostapd custom).

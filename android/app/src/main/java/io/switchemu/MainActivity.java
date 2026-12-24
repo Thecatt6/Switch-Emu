@@ -420,8 +420,8 @@ public class MainActivity extends Activity implements UsbLink.Logger {
     // ---- menu ----
 
     private void showMenu() {
-        String[] items = {"Open ROM", "Import save", "Export save", "Reset", "Wireless adapter", "Connect adapter", "Display settings",
-                "Save diagnostic log", "About"};
+        String[] items = {"Open ROM", "Import save", "Export save", "Reset", "Wireless adapter", "Connect adapter", "Wi-Fi probe (LDN nativo)",
+                "Display settings", "Save diagnostic log", "About"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setItems(items, (dialog, which) -> {
             switch (which) {
                 case 0:
@@ -451,15 +451,52 @@ public class MainActivity extends Activity implements UsbLink.Logger {
                     }
                     break;
                 case 6:
-                    displaySettings();
+                    wifiProbe();
                     break;
                 case 7:
+                    displaySettings();
+                    break;
+                case 8:
                     shareLog();
                     break;
                 default:
                     about();
             }
         }).show();
+    }
+
+    /** Runs the bundled ldndroid daemon's radio probe via su and shows the report: the fastest way
+     * to know whether the phone can do the ESP32-less path (no PC, no adb needed). */
+    private void wifiProbe() {
+        toast("Probe Wi-Fi in corso…");
+        new Thread(() -> {
+            String output;
+            try {
+                Process process = new ProcessBuilder("su", "-c",
+                        new File(getApplicationInfo().nativeLibraryDir, "libldndroid.so").getPath() + " probe")
+                        .redirectErrorStream(true).start();
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int got;
+                java.io.InputStream stream = process.getInputStream();
+                while ((got = stream.read(chunk)) > 0) {
+                    buffer.write(chunk, 0, got);
+                }
+                boolean finished = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+                output = finished ? buffer.toString("UTF-8")
+                        : "Timeout: il probe non ha finito in 30 secondi.\n" + buffer;
+            } catch (Exception e) {
+                output = "Probe non eseguito: " + e.getMessage()
+                        + "\n\nServe il root (su) concesso all'app; senza root la parte radio LDN non può partire.";
+            }
+            final String report = output;
+            runOnUiThread(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Probe Wi-Fi (ldndroid)")
+                    .setMessage(report.length() > 3800 ? report.substring(0, 3800) + "\n… (troncato)" : report)
+                    .setPositiveButton("OK", null)
+                    .show());
+            android.util.Log.i("switchemu", "wifiProbe:\n" + report);
+        }, "wifi-probe").start();
     }
 
     // ---- display settings ----
