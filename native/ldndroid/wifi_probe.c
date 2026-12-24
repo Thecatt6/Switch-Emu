@@ -14,6 +14,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
 #include <linux/nl80211.h>
@@ -64,6 +65,19 @@ static void attr_u32(const struct nlattr *a, unsigned *out) { memcpy(out, attr_p
 static unsigned freq_mhz(unsigned raw) { return raw >= 1000000 ? raw / 1000 : raw; }
 
 /* One generic netlink round trip with a dump request; `parse` runs per returned message. */
+static int gHexDump; /* print the raw bytes of every message (diagnostics for empty dumps) */
+
+static void print_netlink_message(const struct nlmsghdr *nh)
+{
+    printf("    msg: type=%u flags=0x%x len=%u  payload:", nh->nlmsg_type, nh->nlmsg_flags,
+           nh->nlmsg_len);
+    const unsigned char *bytes = (const unsigned char *) nh;
+    for (unsigned i = 0; i < nh->nlmsg_len && i < 64; ++i) {
+        printf(" %02x", bytes[i]);
+    }
+    printf("%s\n", nh->nlmsg_len > 64 ? " …" : "");
+}
+
 static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struct nlmsghdr *))
 {
     struct {
@@ -89,6 +103,7 @@ static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struc
                 const struct nlmsgerr *err = NLMSG_DATA(nh);
                 return err->error ? -err->error : 0;
             }
+            if (gHexDump) print_netlink_message(nh);
             parse(nh);
         }
         if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return 0;
@@ -242,6 +257,128 @@ static void parse_bss(const struct nlmsghdr *nh)
         }
         ++sScanCount;
     }
+}
+
+/* Single (non-dump) nl80211 request: GET_WIPHY/GET_INTERFACE without the DUMP flag take a
+ * different kernel path than the dump and often return the full attribute set where the dump
+ * is filtered. */
+static int nl80211_single(int fd, int familyId, int cmd, int attrType, const void *attrValue,
+                          size_t attrLength, void (*parse)(const struct nlmsghdr *))
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        struct nlattr attr;
+        char value[16];
+    } request;
+    memset(&request, 0, sizeof(request));
+    size_t attrsSize = 0;
+    if (attrType) {
+        request.attr.nla_type = attrType;
+        request.attr.nla_len = (unsigned short) (NLA_HDRLEN + attrLength);
+        memcpy((char *) &request.attr + NLA_HDRLEN, attrValue, attrLength);
+        attrsSize = NLA_ALIGN(request.attr.nla_len);
+    }
+    request.nh.nlmsg_len = (unsigned) (NLMSG_LENGTH(sizeof(request.gh) + attrsSize));
+    request.nh.nlmsg_type = familyId;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = cmd;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[16384];
+    int parsed = 0;
+    for (;;) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) return parsed ? parsed : -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        for (; NLMSG_OK(nh, (unsigned) got); nh = NLMSG_NEXT(nh, got)) {
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                /* an ACK (error 0) closes the exchange; a real error is reported */
+                if (err->error && !parsed) return -err->error;
+                return parsed;
+            }
+            if (gHexDump) print_netlink_message(nh);
+            parse(nh);
+            ++parsed;
+        }
+    }
+}
+
+/* Split wiphy dump, the code path `iw phy` uses: some vendor drivers (notably Qualcomm's
+ * qcacld-3.0) fill in the full attribute set only here. */
+static int nl80211_split_dump(int fd, int familyId, void (*parse)(const struct nlmsghdr *))
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        struct nlattr attr;
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.attr.nla_type = NL80211_ATTR_SPLIT_WIPHY_DUMP;
+    request.attr.nla_len = NLA_HDRLEN;
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh) + NLA_ALIGN(request.attr.nla_len));
+    request.nh.nlmsg_type = familyId;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.gh.cmd = NL80211_CMD_GET_WIPHY;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[65536];
+    for (;;) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got < 0) return -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        for (; NLMSG_OK(nh, (unsigned) got); nh = NLMSG_NEXT(nh, got)) {
+            if (nh->nlmsg_type == NLMSG_DONE) return 0;
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                return err->error ? -err->error : 0;
+            }
+            if (gHexDump) print_netlink_message(nh);
+            parse(nh);
+        }
+    }
+}
+
+static void print_file_line(const char *path)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) return;
+    char line[256];
+    if (fgets(line, sizeof(line), file)) {
+        printf("    %s: %s", path, line);
+    }
+    fclose(file);
+}
+
+static void print_link_target(const char *path)
+{
+    char target[256];
+    ssize_t length = readlink(path, target, sizeof(target) - 1);
+    if (length > 0) {
+        target[length] = 0;
+        printf("    %s -> %s\n", path, target);
+    }
+}
+
+/* Who are we to the kernel, and what does wlan0 look like right now? */
+static void print_radio_identity(void)
+{
+    printf("\n-- identità radio --\n");
+    int fd = open("/proc/self/attr/current", O_RDONLY);
+    if (fd >= 0) {
+        char label[128];
+        ssize_t got = read(fd, label, sizeof(label) - 1);
+        if (got > 0) {
+            label[got] = 0;
+            printf("  SELinux: %s\n", label);
+        }
+        close(fd);
+    }
+    print_file_line("/sys/class/net/wlan0/operstate");
+    print_file_line("/sys/class/net/wlan0/address");
+    print_link_target("/sys/class/net/wlan0/device/driver");
+    print_link_target("/sys/class/net/wlan0/device/driver/module");
 }
 
 static int wlan_ifindex(void)
@@ -454,6 +591,7 @@ int wifi_probe_report(void)
     }
     print_caps();
     ensure_wifi_on();
+    print_radio_identity();
 
     int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
     if (fd < 0) {
@@ -474,27 +612,53 @@ int wifi_probe_report(void)
     int error = nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
     if (error) printf("GET_WIPHY: errore %s\n", strerror(-error));
     if (!sAp && !sMonitor && !sStation && !sChannels24) {
-        printf("  capability vuote al primo dump: provo una scan reale per svegliare il driver…\n");
+        printf("  dump vuoto: provo una scan reale per svegliare il driver (e verificare i privilegi)…\n");
         int scanError = nl80211_trigger_scan(fd, family);
         if (scanError) {
             printf("  TRIGGER_SCAN: errore %s\n", strerror(-scanError));
-            printf("  → con un dump filtrato nonostante uid 0, la causa tipica è CAP_NET_ADMIN\n");
-            printf("    mancante nel dominio di su (vedi CapEff in alto), non la radio.\n");
         } else {
-            printf("  TRIGGER_SCAN accettato: attendo 4 s che finisca, poi ripeto il dump…\n");
+            printf("  TRIGGER_SCAN accettato: il percorso COMANDI di nl80211 funziona. Attendo 4 s…\n");
             sleep(4);
         }
         sAp = sMonitor = sStation = sChannels24 = 0;
         error = nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
         if (error) printf("GET_WIPHY (2o tentativo): errore %s\n", strerror(-error));
     }
+    if (!sAp && !sMonitor && !sStation && !sChannels24) {
+        printf("  ancora vuoto: stesso dump con i byte grezzi (diagnostica)…\n");
+        gHexDump = 1;
+        nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
+        if (!sAp && !sMonitor && !sStation && !sChannels24) {
+            printf("  provo il GET singolo, percorso non-dump…\n");
+            int single = nl80211_single(fd, family, NL80211_CMD_GET_WIPHY, 0, NULL, 0, parse_wiphy);
+            if (single < 0) printf("  GET_WIPHY singolo: errore %s\n", strerror(-single));
+        }
+        if (!sAp && !sMonitor && !sStation && !sChannels24) {
+            printf("  provo lo split dump (il percorso che usa 'iw phy')…\n");
+            int split = nl80211_split_dump(fd, family, parse_wiphy);
+            if (split < 0) printf("  split dump: errore %s\n", strerror(-split));
+        }
+        gHexDump = 0;
+    }
     printf("\n-- interfacce esistenti --\n");
     error = nl80211_dump(fd, family, NL80211_CMD_GET_INTERFACE, parse_interface);
     if (error) printf("GET_INTERFACE: errore %s\n", strerror(-error));
+    int ifindex = wlan_ifindex();
+    if (ifindex) {
+        printf("  GET_INTERFACE singolo su wlan0 (ifindex %d):\n", ifindex);
+        int single = nl80211_single(fd, family, NL80211_CMD_GET_INTERFACE, NL80211_ATTR_IFINDEX,
+                                    &ifindex, sizeof(ifindex), parse_interface);
+        if (single < 0) printf("    errore %s\n", strerror(-single));
+    }
     printf("\n-- reti visibili (scan corrente, prime 15) --\n");
     sScanCount = 0;
     error = nl80211_dump(fd, family, NL80211_CMD_GET_SCAN, parse_bss);
     if (error) printf("GET_SCAN: errore %s\n", strerror(-error));
+    if (!sScanCount) {
+        sleep(3); /* the accepted scan may still be landing */
+        error = nl80211_dump(fd, family, NL80211_CMD_GET_SCAN, parse_bss);
+        if (error) printf("GET_SCAN (2o tentativo): errore %s\n", strerror(-error));
+    }
     if (!sScanCount) printf("  (nessuna rete in cache)\n");
     close(fd);
 
@@ -503,11 +667,12 @@ int wifi_probe_report(void)
 
     printf("\n-- verdetto --\n");
     if (!sAp && !sMonitor && !sStation && !sChannels24) {
-        printf("capability ancora vuote dopo il retry. Cause possibili, in ordine di probabilità:\n");
-        printf("1) CAP_NET_ADMIN mancante nel dominio di su (confronta CapEff in alto: bit 12);\n");
-        printf("2) dominio SELinux del vendor che concede i dump nl80211 solo all'HAL Wi-Fi;\n");
-        printf("3) driver che espone i wiphy solo con la radio completamente inizializzata.\n");
-        printf("Prossimo passo: eseguire il probe anche via 'adb shell su -c' e confrontare CapEff.\n");
+        printf("capability ancora vuote dopo dump/GET singolo/split dump. Il percorso COMANDI funziona\n");
+        printf("(TRIGGER_SCAN), quindi il problema è solo nel percorso DUMP di questo driver vendor:\n");
+        printf("guarda i byte grezzi più sopra — se i messaggi arrivano senza attributi si aggira\n");
+        printf("leggendo la radio via singoli GET e comandi, senza dump.\n");
+        printf("Cause residue: dominio SELinux del vendor sui dump (confronta il contesto in alto),\n");
+        printf("o driver che popola gli attributi solo con la radio completamente inizializzata.\n");
     }
     printf("2.4 GHz canali 1-11: %s (%u trovati)\n", sChannels24 ? "sì" : "no", sChannels24);
     if (sAp && sChannels24) {

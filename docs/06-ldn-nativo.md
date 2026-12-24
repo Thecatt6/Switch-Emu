@@ -79,11 +79,11 @@ statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disabl
   standard è disponibile sul tuo dispositivo
 - ✅ probe v1: **AP, monitor e station supportati dalla radio** (esattamente le capability che
   servono, come un ESP32)
-- ⚠️ probe v2 (Wi-Fi acceso): wiphy tornato **vuoto** → sospetto **CAP_NET_ADMIN mancante nel
-  dominio di `su`** (uid 0 ≠ tutte le capability: KernelSU/APatch su kernel vendor spesso le
-  limitano; il kernel *filtra* i dump nl80211 senza CAP_NET_ADMIN). Il probe v3 stampa `CapEff`
-  (bit 12 = CAP_NET_ADMIN), il driver della chip, il kernel, e fa un `TRIGGER_SCAN` diagnostico:
-  se risponde `EPERM`/`Operation not permitted` la causa è confermata (non è la radio!)
+- ⚠️ probe v2/v3 (Galaxy A52s 5G, kernel 5.10 qcacld): **CapEff pieno** (CAP_NET_ADMIN sì) e
+  **TRIGGER_SCAN accettato** → il percorso *comandi* nl80211 funziona; ma il percorso *dump*
+  (GET_WIPHY/GET_INTERFACE) torna con messaggi privi di attributi. Il probe v4 diagnostica così:
+  byte grezzi dei messaggi, GET singolo non-dump, **split dump** (il percorso che usa `iw phy`,
+  notoriamente l'unico completo su alcuni driver Qualcomm), contesto SELinux e stato interfaccia
 - ✅ dalla build con `useLegacyPackaging`: **non serve più copiare `libldndroid.so` a mano** —
   l'installazione estrae le librerie native in `nativeLibraryDir` e il demone è subito eseguibile
 
