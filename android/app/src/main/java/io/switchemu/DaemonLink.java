@@ -13,7 +13,7 @@ import java.net.Socket;
  * can't tell the difference; read/write/present are called from the backend's own I/O thread,
  * exactly like UsbLink.
  */
-final class DaemonLink {
+final class DaemonLink implements SerialLink {
     /** The port the daemon listens on; must match scripts/build-ldndroid.sh's default and the docs. */
     static final int DEFAULT_PORT = 54242;
 
@@ -33,7 +33,7 @@ final class DaemonLink {
     }
 
     /** Starts the daemon via su and connects. Blocks up to a few seconds: worker thread only. */
-    synchronized boolean open() {
+    public synchronized boolean open() {
         close();
         try {
             ProcessBuilder builder = new ProcessBuilder("su", "-c", daemonPath + " serve --port " + port);
@@ -72,7 +72,7 @@ final class DaemonLink {
         }
     }
 
-    synchronized void close() {
+    public synchronized void close() {
         open = false;
         if (socket != null) {
             try {
@@ -89,12 +89,13 @@ final class DaemonLink {
         }
     }
 
-    boolean isOpen() {
+    public boolean isOpen() {
         return open && process != null && process.isAlive();
     }
 
     /** Non-blocking: bytes available now (0 if none) or -1 when the link failed. */
-    synchronized int read(byte[] buffer) {
+    @Override
+    public synchronized int read(byte[] buffer) {
         if (!isOpen() || in == null) {
             return -1;
         }
@@ -114,7 +115,8 @@ final class DaemonLink {
         }
     }
 
-    synchronized boolean write(byte[] buffer, int length) {
+    @Override
+    public synchronized boolean write(byte[] buffer, int length) {
         if (!isOpen() || out == null) {
             return false;
         }
@@ -128,7 +130,8 @@ final class DaemonLink {
         }
     }
 
-    synchronized boolean present() {
+    @Override
+    public synchronized boolean present() {
         return isOpen();
     }
 }

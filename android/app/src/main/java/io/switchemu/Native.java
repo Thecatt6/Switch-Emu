@@ -53,6 +53,6 @@ final class Native {
     /** Frames emulated since the game was loaded or reset. */
     static native int frameCounter();
 
-    /** The USB serial link the ESP32 backend talks through (UsbLink). */
-    static native void setUsbLink(UsbLink link);
+    /** The serial link the ESP32 backend talks through (UsbLink for a board, DaemonLink for ldndroid). */
+    static native void setUsbLink(SerialLink link);
 }

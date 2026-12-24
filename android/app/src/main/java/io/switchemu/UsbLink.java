@@ -11,7 +11,7 @@ import android.hardware.usb.UsbManager;
  * The Android half of the Esp32SerialOps seam: a CDC-ACM serial link to the ESP32's native USB Serial/JTAG port. The
  * native ESP32 backend calls read/write/present from its own I/O thread (proven on hardware with the esp32-test app).
  */
-final class UsbLink {
+final class UsbLink implements SerialLink {
     interface Logger {
         void log(String line);
     }
