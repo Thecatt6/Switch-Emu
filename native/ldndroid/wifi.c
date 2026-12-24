@@ -437,6 +437,8 @@ struct MonitorSetup {
     int ifindex;
     char name[16];
     unsigned originalType; /* what to restore with SET_INTERFACE (0 = delete instead) */
+    int wifiDisabled;      /* we ran "svc wifi disable" for the channel control */
+    int wlan0Downed;       /* we brought wlan0 down with SIOCSIFFLAGS */
 };
 
 static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
@@ -478,20 +480,74 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
     return -EOPNOTSUPP;
 }
 
-static void monitor_teardown(int fd, int family, const struct MonitorSetup *setup)
+static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
 {
     if (setup->kind == MON_NEW_IFACE) {
         nl_delete_monitor(fd, family, setup->ifindex);
-        return;
-    }
-    int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
-    printf("monitor: %s riportata a station (%s)\n", setup->name,
-           error ? strerror(-error) : "ok");
-    if (setup->kind == MON_RETYPE_WLAN0) {
-        /* the framework rebuilds the connection; bring the interface back up so it can */
+    } else {
+        /* bring the interface up first: the vendor driver rejects a type change while down */
         iface_flags(setup->name, IFF_UP, 0);
-        system("svc wifi enable");
+        int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
+        printf("monitor: %s riportata a station (%s)\n", setup->name,
+               error ? strerror(-error) : "ok");
     }
+    if (setup->wlan0Downed) {
+        iface_flags("wlan0", IFF_UP, 0);
+    }
+    /* always end with the framework enabled: it rebuilds every role (and re-creates p2p0 with
+     * the right type even if our SET_INTERFACE restore was refused) and reconnects the phone */
+    if (setup->wifiDisabled) {
+        system("svc wifi enable");
+        printf("monitor: Wi-Fi riattivato (la connessione torna in pochi secondi)\n");
+        setup->wifiDisabled = 0;
+    }
+}
+
+/* The channel control needs an idle radio: EBUSY on SET_CHANNEL means another interface of the
+ * phy owns the channel. Ladder: leave wlan0 alone; down it; only if still busy, disable the
+ * Wi-Fi framework entirely. The capture is ~12 s; everything is restored afterwards. */
+static int monitor_prepare_channels(int fd, int family, struct MonitorSetup *setup)
+{
+    int error = nl_set_channel(fd, family, setup->ifindex, 1);
+    if (!error) return 0;
+    printf("monitor: canale rifiutato (%s) — la radio è occupata da wlan0; la stacco per i ~12 s di cattura\n",
+           strerror(-error));
+    if ((setup->wlan0Downed = iface_flags("wlan0", 0, IFF_UP) == 0) != 0) {
+        printf("monitor: wlan0 giù; riprovo il canale…\n");
+        error = nl_set_channel(fd, family, setup->ifindex, 1);
+        if (!error) return 0;
+    }
+    printf("monitor: ancora occupato — disattivo il Wi-Fi (svc wifi disable)…\n");
+    system("svc wifi disable");
+    setup->wifiDisabled = 1;
+    for (int second = 0; second < 6; ++second) {
+        sleep(1);
+        FILE *file = fopen("/sys/class/net/wlan0/operstate", "r");
+        if (!file) break; /* the interface is gone: the radio is free */
+        char state[32] = "";
+        if (fgets(state, sizeof(state), file) && !strncmp(state, "down", 4)) {
+            fclose(file);
+            break;
+        }
+        fclose(file);
+    }
+    /* the interface may have been recreated by the driver with a different ifindex */
+    setup->ifindex = sysfs_ifindex(setup->name);
+    if (!setup->ifindex) {
+        printf("monitor: %s è scomparsa col Wi-Fi spento; riprovo a crearla…\n", setup->name);
+        int wasDisabled = setup->wifiDisabled, downed = setup->wlan0Downed;
+        int setupError = monitor_setup(fd, family, setup);
+        if (setupError) return setupError;
+        setup->wifiDisabled = wasDisabled;
+        setup->wlan0Downed = downed;
+    }
+    iface_flags(setup->name, IFF_UP, 0);
+    error = nl_set_channel(fd, family, setup->ifindex, 1);
+    if (error) {
+        printf("monitor: i canali restano inaccessibili anche a radio libera (%s)\n",
+               strerror(-error));
+    }
+    return error;
 }
 
 int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
@@ -516,6 +572,13 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     }
     if ((error = iface_flags(setup.name, IFF_UP, 0))) {
         printf("monitor: ifup fallito (%s)\n", strerror(-error));
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+    /* the channel control needs an idle radio: do it before binding the capture socket, since
+     * it may recreate the interface (new ifindex) */
+    if ((error = monitor_prepare_channels(fd, family, &setup))) {
         monitor_teardown(fd, family, &setup);
         close(fd);
         return error;
