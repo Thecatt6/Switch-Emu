@@ -103,7 +103,9 @@ static int nl80211_dump(int fd, int familyId, int cmd, void (*parse)(const struc
             if (nh->nlmsg_type == NLMSG_DONE) return 0;
             if (nh->nlmsg_type == NLMSG_ERROR) {
                 const struct nlmsgerr *err = NLMSG_DATA(nh);
-                return err->error ? -err->error : 0;
+                int code = err->error;
+        if (!code) return 0;
+        return code < 0 ? code : -code; /* kernel ACK errors are already negative */
             }
             if (gHexDump) print_netlink_message(nh);
             parse(nh);
@@ -382,7 +384,9 @@ static int nl80211_split_dump(int fd, int familyId, void (*parse)(const struct n
             if (nh->nlmsg_type == NLMSG_DONE) return 0;
             if (nh->nlmsg_type == NLMSG_ERROR) {
                 const struct nlmsgerr *err = NLMSG_DATA(nh);
-                return err->error ? -err->error : 0;
+                int code = err->error;
+        if (!code) return 0;
+        return code < 0 ? code : -code; /* kernel ACK errors are already negative */
             }
             if (gHexDump) print_netlink_message(nh);
             parse(nh);
@@ -471,7 +475,9 @@ static int nl80211_trigger_scan(int fd, int familyId)
     if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
     if (nh->nlmsg_type == NLMSG_ERROR) {
         const struct nlmsgerr *err = NLMSG_DATA(nh);
-        return err->error ? -err->error : 0; /* the ACK arrives as an error with code 0 */
+        int code = err->error;
+        if (!code) return 0;
+        return code < 0 ? code : -code; /* kernel ACK errors are already negative */ /* the ACK arrives as an error with code 0 */
     }
     return 0;
 }
@@ -716,18 +722,21 @@ int wifi_probe_report(void)
     printf("\n-- scan LDN (M2: beacon \"Nintendo\" via nl80211) --\n");
     {
         struct WifiRoom rooms[8];
-        int found = wifi_scan_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])));
+        memset(rooms, 0, sizeof(rooms)); /* never print stale stack memory again */
+        int found = wifi_scan_rooms(rooms, 8);
         if (found < 0) {
             printf("scan: errore %s\n", strerror(-found));
         }
         if (found < 0 || (!found && !wifi_last_scan_networks())) {
             printf("cache scan vuota o inaffidabile: passo alla cattura monitor (M2b, ~12 s)…\n");
-            found = wifi_monitor_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])), 12);
+            memset(rooms, 0, sizeof(rooms));
+            found = wifi_monitor_rooms(rooms, 8, 12);
             if (found < 0) {
                 printf("monitor: errore %s\n", strerror(-found));
                 found = 0;
             }
         }
+        if (found > 8) found = 8; /* defensive: a count can never exceed the array */
         if (!found) {
             printf("nessuna stanza LDN trovata: con la Stanza diretta aperta sulla Switch\n");
             printf("(Centro Pokémon → Wireless Club) il beacon \"Nintendo\" deve comparire qui.\n");

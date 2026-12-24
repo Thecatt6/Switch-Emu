@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
 #include <linux/nl80211.h>
@@ -120,7 +121,9 @@ static int nl_command(int fd, int family, int cmd, uint8_t *extra, size_t extraL
     if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
     if (nh->nlmsg_type == NLMSG_ERROR) {
         const struct nlmsgerr *err = NLMSG_DATA(nh);
-        return err->error ? -err->error : 0;
+        int code = err->error;
+        if (!code) return 0;
+        return code < 0 ? code : -code; /* already negative from the kernel; keep it so */
     }
     return 0;
 }
@@ -267,7 +270,6 @@ static int nl_dump_scan_results(int fd, int family)
 #include <poll.h>
 #include <time.h>
 
-static int sMonIfindex;
 static unsigned sMonChannel;
 
 static int phy_index(void)
@@ -300,13 +302,24 @@ static int iface_flags(const char *name, short set, short clear)
     return error;
 }
 
+static int sysfs_ifindex(const char *name)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/ifindex", name);
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
 static int nl_create_monitor(int fd, int family, const char *name)
 {
     int phy = phy_index();
     uint8_t attrs[128];
     size_t offset = 0;
     put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY, (uint32_t) phy);
-    size_t nameAt = offset;
     struct nlattr nameHeader = {(unsigned short) (NLA_HDRLEN + strlen(name) + 1),
                                 (unsigned short) NL80211_ATTR_IFNAME};
     memcpy(attrs + offset, &nameHeader, sizeof(nameHeader));
@@ -314,7 +327,6 @@ static int nl_create_monitor(int fd, int family, const char *name)
     strcpy((char *) attrs + offset, name);
     offset += NLA_ALIGN(nameHeader.nla_len);
     put_attr_u32(attrs, &offset, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_MONITOR);
-    (void) nameAt;
     return nl_command(fd, family, NL80211_CMD_NEW_INTERFACE, attrs, offset);
 }
 
@@ -325,6 +337,15 @@ static void nl_delete_monitor(int fd, int family, int ifindex)
     size_t offset = 0;
     put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
     nl_command(fd, family, NL80211_CMD_DEL_INTERFACE, attrs, offset);
+}
+
+static int nl_set_interface_type(int fd, int family, int ifindex, unsigned type)
+{
+    uint8_t attrs[16];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFTYPE, type);
+    return nl_command(fd, family, NL80211_CMD_SET_INTERFACE, attrs, offset);
 }
 
 static int nl_set_channel(int fd, int family, int ifindex, unsigned channel)
@@ -364,7 +385,13 @@ static void capture_frame(const uint8_t *frame, ssize_t length)
 {
     if (length < 36) return;
     unsigned radiotapLength = frame[2] | frame[3] << 8;
-    if (radiotapLength < 8 || radiotapLength > (unsigned) length) return;
+    if (radiotapLength < 8 || radiotapLength > (unsigned) length) {
+        /* some drivers deliver raw 802.11 without a radiotap header */
+        radiotapLength = 0;
+    } else if (frame[radiotapLength] != 0x80 && frame[radiotapLength] != 0x50) {
+        /* radiotap length sane but no beacon/probe-resp there: try without radiotap */
+        if (frame[0] == 0x80 || frame[0] == 0x50) radiotapLength = 0;
+    }
     const uint8_t *dot11 = frame + radiotapLength;
     if (length - radiotapLength < 36) return;
     unsigned version = dot11[0] & 3, type = (dot11[0] >> 2) & 3, subtype = (dot11[0] >> 4) & 15;
@@ -400,6 +427,73 @@ static void capture_frame(const uint8_t *frame, ssize_t length)
 
 static unsigned sMonChannel;
 
+/* How the monitor interface is obtained. scsc_wlbt refuses NEW_INTERFACE monitor (EOPNOTSUPP
+ * on the field device), so the ladder falls back to retyping an existing interface of the same
+ * phy — p2p0 first (it is idle, the phone's Wi-Fi stays up), wlan0 as last resort. */
+enum { MON_NEW_IFACE, MON_RETYPE_P2P0, MON_RETYPE_WLAN0 };
+
+struct MonitorSetup {
+    int kind;
+    int ifindex;
+    char name[16];
+    unsigned originalType; /* what to restore with SET_INTERFACE (0 = delete instead) */
+};
+
+static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
+{
+    memset(setup, 0, sizeof(*setup));
+    int error = nl_create_monitor(fd, family, "monldn0");
+    if (!error) {
+        setup->kind = MON_NEW_IFACE;
+        setup->ifindex = sysfs_ifindex("monldn0");
+        snprintf(setup->name, sizeof(setup->name), "monldn0");
+        if (!setup->ifindex) return -EIO;
+        return 0;
+    }
+    printf("monitor: interfaccia nuova rifiutata (%s) — provo a cambiare tipo a p2p0/wlan0\n",
+           strerror(-error));
+    static const struct {
+        const char *name;
+        int kind;
+    } retype[] = {
+        {"p2p0", MON_RETYPE_P2P0},
+        {"wlan0", MON_RETYPE_WLAN0},
+    };
+    for (unsigned i = 0; i < sizeof(retype) / sizeof(retype[0]); ++i) {
+        int ifindex = sysfs_ifindex(retype[i].name);
+        if (!ifindex) continue;
+        /* a type change usually requires the interface down */
+        iface_flags(retype[i].name, 0, IFF_UP);
+        if ((error = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_MONITOR))) {
+            printf("monitor: %s -> MONITOR rifiutato (%s)\n", retype[i].name, strerror(-error));
+            continue;
+        }
+        setup->kind = retype[i].kind;
+        setup->ifindex = ifindex;
+        snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
+        setup->originalType = NL80211_IFTYPE_STATION; /* what these were before the change */
+        printf("monitor: %s è ora in modalità monitor\n", setup->name);
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+static void monitor_teardown(int fd, int family, const struct MonitorSetup *setup)
+{
+    if (setup->kind == MON_NEW_IFACE) {
+        nl_delete_monitor(fd, family, setup->ifindex);
+        return;
+    }
+    int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
+    printf("monitor: %s riportata a station (%s)\n", setup->name,
+           error ? strerror(-error) : "ok");
+    if (setup->kind == MON_RETYPE_WLAN0) {
+        /* the framework rebuilds the connection; bring the interface back up so it can */
+        iface_flags(setup->name, IFF_UP, 0);
+        system("svc wifi enable");
+    }
+}
+
 int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
 {
     mOut = out;
@@ -413,28 +507,16 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
         close(fd);
         return family;
     }
-    sMonIfindex = 0;
-    int error = nl_create_monitor(fd, family, "monldn0");
+    struct MonitorSetup setup;
+    int error = monitor_setup(fd, family, &setup);
     if (error) {
-        printf("monitor: creazione monldn0 fallita (%s) — la combinazione di interfacce del\n",
-               strerror(-error));
-        printf("driver potrebbe non permettere monitor + station insieme.\n");
+        printf("monitor: nessuna via disponibile su questo driver (%s)\n", strerror(-error));
         close(fd);
         return error;
     }
-    FILE *file = fopen("/sys/class/net/monldn0/ifindex", "r");
-    if (file) {
-        if (fscanf(file, "%d", &sMonIfindex) != 1) sMonIfindex = 0;
-        fclose(file);
-    }
-    if (!sMonIfindex) {
-        printf("monitor: monldn0 creata ma non trovata in sysfs\n");
-        close(fd);
-        return -EIO;
-    }
-    if ((error = iface_flags("monldn0", IFF_UP, 0))) {
+    if ((error = iface_flags(setup.name, IFF_UP, 0))) {
         printf("monitor: ifup fallito (%s)\n", strerror(-error));
-        nl_delete_monitor(fd, family, sMonIfindex);
+        monitor_teardown(fd, family, &setup);
         close(fd);
         return error;
     }
@@ -442,7 +524,7 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
     if (packet < 0) {
         printf("monitor: socket AF_PACKET fallita (%s)\n", strerror(-errno));
-        nl_delete_monitor(fd, family, sMonIfindex);
+        monitor_teardown(fd, family, &setup);
         close(fd);
         return -errno;
     }
@@ -450,22 +532,22 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     memset(&address, 0, sizeof(address));
     address.sll_family = AF_PACKET;
     address.sll_protocol = htons(ETH_P_ALL);
-    address.sll_ifindex = sMonIfindex;
+    address.sll_ifindex = setup.ifindex;
     if (bind(packet, (struct sockaddr *) &address, sizeof(address)) < 0) {
         printf("monitor: bind fallita (%s)\n", strerror(-errno));
         close(packet);
-        nl_delete_monitor(fd, family, sMonIfindex);
+        monitor_teardown(fd, family, &setup);
         close(fd);
         return -errno;
     }
     struct timeval tv = {0, 200 * 1000};
     setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    printf("monitor: cattura per %u s sui canali 1-11 (interfacce: wlan0 resta attiva)\n", seconds);
+    printf("monitor: cattura per %u s sui canali 1-11 via %s\n", seconds, setup.name);
     time_t started = time(NULL);
     static uint8_t buffer[8192];
     for (unsigned channel = 1; channel <= 11 && time(NULL) - started < seconds; ++channel) {
-        if ((error = nl_set_channel(fd, family, sMonIfindex, channel))) {
+        if ((error = nl_set_channel(fd, family, setup.ifindex, channel))) {
             printf("monitor: canale %u rifiutato (%s)\n", channel, strerror(-error));
             continue;
         }
@@ -481,7 +563,7 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
         if (mRooms) break; /* found the room: no need to keep hopping */
     }
     close(packet);
-    nl_delete_monitor(fd, family, sMonIfindex);
+    monitor_teardown(fd, family, &setup);
     close(fd);
     printf("monitor: fine cattura, %d beacon totali, %d stanze LDN\n", mBeaconsAny, mRooms);
     return mRooms;

@@ -104,16 +104,19 @@ void ldnd_dispatch(const char *line)
          * scan-results cache stays empty (as seen on scsc_wlbt), fall back to the monitor
          * capture (M2b), which reads the beacons off the air directly. */
         struct WifiRoom rooms[8];
-        int found = wifi_scan_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])));
+        memset(rooms, 0, sizeof(rooms));
+        int found = wifi_scan_rooms(rooms, 8);
         if (found < 0) {
             printf("dispatch: scan fallita (%s)\n", strerror(-found));
             found = 0;
         }
         if (!found && !wifi_last_scan_networks()) {
             printf("dispatch: cache scan vuota, cattura via monitor (M2b)…\n");
-            found = wifi_monitor_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])), 12);
+            memset(rooms, 0, sizeof(rooms));
+            found = wifi_monitor_rooms(rooms, 8, 12);
             if (found < 0) found = 0;
         }
+        if (found > 8) found = 8;
         for (int i = 0; i < found; ++i) {
             ldn_wire_send_line("LDN_ROOM %02x%02x%02x%02x%02x%02x ch=%d raw-advertisement=%s\n",
                                rooms[i].bssid[0], rooms[i].bssid[1], rooms[i].bssid[2],
