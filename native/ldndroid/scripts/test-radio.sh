@@ -1,40 +1,23 @@
 #!/bin/sh
-# Sequenza diagnostica scsc_wlbt (Galaxy A53): canale/roc/offchannel/AP
-# Eseguire in Termux con: sudo sh script2.sh
-echo "== T0 ripristino p2p0 =="
-ip link set p2p0 down 2>/dev/null
-iw dev p2p0 set type station && echo OK-retype || echo FAIL-retype
-ip link set p2p0 up 2>/dev/null
-iw dev p2p0 info
+# T7: cattura stanza Switch (scan giusto) + T8: injection test (deauth via monitor)
+# Termux: sudo sh script4.sh   — serve python (pkg install python) e un secondo telefono
+echo "== T7: stanza Switch reale (hosta la Direct Corner PRIMA di lanciare!) =="
+svc wifi enable; sleep 4
+for CH in 1 6 11; do
+  FREQ=$((2412 + (CH - 1) * 5))
+  echo "-- scan passiva canale $CH --"
+  iw dev wlan0 scan trigger freq $FREQ duration 300 passive 2>&1 | head -1
+  sleep 2
+  iw dev wlan0 scan dump -u > /sdcard/scan-ch$CH.txt 2>&1
+  echo "   reti viste sul dump: $(grep -c 'freq:' /sdcard/scan-ch$CH.txt)"
+  grep -B2 -A12 "SSID: " /sdcard/scan-ch$CH.txt | grep -A12 -B2 "RSN\|WPA" | head -20
+done
+echo "-- BSS con SSID nascosto (la stanza e' hidden): cerca RSN/CCMP senza SSID --"
+grep -A16 "SSID: $" /sdcard/scan-ch*.txt 2>/dev/null | head -40 || echo "(nessun hidden nei dump)"
+echo "(dump completi salvati in /sdcard/scan-ch1/6/11.txt — mandameli TUTTI)"
 
-echo "== T2 canale (radio silenziosa) =="
-svc wifi disable; sleep 2
-ip link set wlan0 down 2>/dev/null
-ip link set p2p0 down
-iw dev p2p0 set type monitor
-ip link set p2p0 up
-echo "-- prova 1: dev set channel (NOHT richiesto da alcuni driver) --"
-iw dev p2p0 set channel 6 NOHT && echo CANALE-DEV-OK || echo CANALE-DEV-FAIL
-echo "-- prova 2: phy set freq --"
-iw phy phy0 set freq 2437 && echo CANALE-PHY-OK || echo CANALE-PHY-FAIL
-echo "-- prova 3: dev set freq --"
-iw dev p2p0 set freq 2437 && echo CANALE-DEVFREQ-OK || echo CANALE-DEVFREQ-FAIL
-iw dev | sed -n '/p2p0/,+4p'
-echo "-- cattura 6 s sul canale scelto (beacon contati a mano) --"
-tcpdump -i p2p0 -c 20 -nn 2>/dev/null || timeout 6 tcpdump -i p2p0 -nn 2>/dev/null | head -20 || echo "(tcpdump non installato: pkg install tcpdump)"
-ip link set p2p0 down
-iw dev p2p0 set type station && echo RIPRISTINO-p2p0-OK || echo RIPRISTINO-FAIL
-ip link set wlan0 up 2>/dev/null
-svc wifi enable
-
-echo "== T3 roc/offchannel (Wi-Fi acceso) =="
-sleep 3
-ip link set wlan0 up 2>/dev/null
-iw dev wlan0 roc freq 2437 300 && echo ROC-OK || echo ROC-FAIL
-iw dev wlan0 offchannel 2437 300 && echo OFFCHANNEL-OK || echo OFFCHANNEL-FAIL
-iw dev wlan0 info
-
-echo "== T4 AP via hostapd (config via file, via su sh) =="
+echo "== T8: injection test =="
+echo "(dai per scontato: pkg install python; il secondo telefono si colleghera' a TestLDN)"
 svc wifi disable; sleep 2
 cat > /data/local/tmp/ap.conf <<EOF
 interface=wlan0
@@ -42,15 +25,45 @@ driver=nl80211
 ssid=TestLDN
 channel=6
 hw_mode=g
-auth_algs=1
-wpa=0
+wpa=2
+wpa_passphrase=testtest123
+wpa_key_mgmt=WPA-PSK
+wpa_pairwise=CCMP
 EOF
-cat /data/local/tmp/ap.conf
-# la via file: env dentro il comando, sudo -c per il PATH
-su -c 'LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/hw /vendor/bin/hw/hostapd /data/local/tmp/ap.conf' &
-sleep 6
-iw dev wlan0 info
-iw dev | grep -A3 wlan0
-echo "-- se sopra appare 'type AP' o il beacon TestLDN e' visibile da altri dispositivi, la via host e' aperta --"
-kill %1 2>/dev/null
+ip link set wlan0 down
+ip link set wlan0 up
+su -c 'LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/hw /vendor/bin/hw/hostapd -dd /data/local/tmp/ap.conf' >/data/local/tmp/hostapd.log 2>&1 &
+sleep 7
+echo "-- AP attivo (TestLDN, WPA2, pass testtest123): COLLEGATI col secondo telefono --"
+sleep 20
+APMAC=$(cat /sys/class/net/wlan0/address | tr -d ':')
+echo "AP MAC: $APMAC"
+echo "-- client connessi --"
+iw dev wlan0 station dump | grep -E "Station|signal" || echo "(nessun client: attendi che il telefono si riconnetta e rilancia da qui)"
+CLIENT=$(iw dev wlan0 station dump | grep -oE "[0-9a-f]{2}(:[0-9a-f]{2}){5}" | head -1 | tr -d ':')
+echo "client target: $CLIENT"
+ip link set p2p0 down
+iw dev p2p0 set type monitor
+ip link set p2p0 up
+cat > /data/local/tmp/inject.py <<'EOF'
+import socket, struct, sys, binascii
+bssid = binascii.unhexlify(sys.argv[1])
+client = binascii.unhexlify(sys.argv[2])
+fc = 0x00C0  # deauth
+frame = struct.pack("<H", fc) + b"\x00\x00" + client + bssid + bssid + b"\x00\x00" + struct.pack("<H", 3)
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("p2p0", 0))
+for i in range(20):
+    s.send(frame)
+print("inviati 20 deauth verso", sys.argv[2], "dal MAC AP", sys.argv[1])
+EOF
+python /data/local/tmp/inject.py $APMAC $CLIENT
+echo ">>> GUARDA IL SECONDO TELEFONO: si e' disconnesso da TestLDN? <<<"
+sleep 5
+su -c 'pkill hostapd'
+ip link set p2p0 down
+iw dev p2p0 set type managed
+ip link set p2p0 up
+ip link set wlan0 down; iw dev wlan0 set type managed 2>/dev/null; ip link set wlan0 up
 svc wifi enable
+echo "fatto — dimmi: (1) l'altro telefono si e' disconnesso? (2) dump T7 delle stanze"
