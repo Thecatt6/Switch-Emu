@@ -719,7 +719,16 @@ int wifi_probe_report(void)
         int found = wifi_scan_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])));
         if (found < 0) {
             printf("scan: errore %s\n", strerror(-found));
-        } else if (!found) {
+        }
+        if (found < 0 || (!found && !wifi_last_scan_networks())) {
+            printf("cache scan vuota o inaffidabile: passo alla cattura monitor (M2b, ~12 s)…\n");
+            found = wifi_monitor_rooms(rooms, (int) (sizeof(rooms) / sizeof(rooms[0])), 12);
+            if (found < 0) {
+                printf("monitor: errore %s\n", strerror(-found));
+                found = 0;
+            }
+        }
+        if (!found) {
             printf("nessuna stanza LDN trovata: con la Stanza diretta aperta sulla Switch\n");
             printf("(Centro Pokémon → Wireless Club) il beacon \"Nintendo\" deve comparire qui.\n");
         }

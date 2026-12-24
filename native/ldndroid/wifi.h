@@ -24,6 +24,11 @@ struct WifiRoom {
  * errno on failure. Also fills `out` with the rooms. Diagnostics go to stdout. */
 int wifi_scan_rooms(struct WifiRoom *out, int max);
 
+/* M2b: dedicated monitor interface + raw beacon capture (AF_PACKET), hopping channels
+ * 1..11 for `seconds`. Bypasses the vendor scan-results cache entirely — the ESP32-like
+ * path. Same return convention as wifi_scan_rooms. */
+int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
+
 /* Number of networks seen in the last scan (diagnostic). */
 int wifi_last_scan_networks(void);
 

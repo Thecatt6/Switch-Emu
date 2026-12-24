@@ -1,6 +1,7 @@
 /* ldndroid: radio scan engine (M2). MPL-2.0 original code. */
 #include "wifi.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <linux/genetlink.h>
 #include <linux/netlink.h>
@@ -255,6 +256,235 @@ static int nl_dump_scan_results(int fd, int family)
         }
         if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return 0;
     }
+}
+
+/* ---------------- M2b: dedicated monitor interface + raw beacon capture ---------------- */
+
+#include <net/if.h>
+#include <netpacket/packet.h>
+#include <net/ethernet.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#include <time.h>
+
+static int sMonIfindex;
+static unsigned sMonChannel;
+
+static int phy_index(void)
+{
+    FILE *file = fopen("/sys/class/ieee80211/phy0/index", "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
+static int iface_flags(const char *name, short set, short clear)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -errno;
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", name);
+    if (ioctl(fd, SIOCGIFFLAGS, &request) < 0) {
+        int error = -errno;
+        close(fd);
+        return error;
+    }
+    request.ifr_flags |= set;
+    request.ifr_flags &= (short) ~clear;
+    int result = ioctl(fd, SIOCSIFFLAGS, &request);
+    int error = result < 0 ? -errno : 0;
+    close(fd);
+    return error;
+}
+
+static int nl_create_monitor(int fd, int family, const char *name)
+{
+    int phy = phy_index();
+    uint8_t attrs[128];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY, (uint32_t) phy);
+    size_t nameAt = offset;
+    struct nlattr nameHeader = {(unsigned short) (NLA_HDRLEN + strlen(name) + 1),
+                                (unsigned short) NL80211_ATTR_IFNAME};
+    memcpy(attrs + offset, &nameHeader, sizeof(nameHeader));
+    offset += NLA_HDRLEN;
+    strcpy((char *) attrs + offset, name);
+    offset += NLA_ALIGN(nameHeader.nla_len);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_MONITOR);
+    (void) nameAt;
+    return nl_command(fd, family, NL80211_CMD_NEW_INTERFACE, attrs, offset);
+}
+
+static void nl_delete_monitor(int fd, int family, int ifindex)
+{
+    if (!ifindex) return;
+    uint8_t attrs[16];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    nl_command(fd, family, NL80211_CMD_DEL_INTERFACE, attrs, offset);
+}
+
+static int nl_set_channel(int fd, int family, int ifindex, unsigned channel)
+{
+    uint8_t attrs[64];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, 2412 + (channel - 1) * 5);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_CHANNEL_TYPE, NL80211_CHAN_NO_HT);
+    return nl_command(fd, family, NL80211_CMD_SET_CHANNEL, attrs, offset);
+}
+
+/* Set the room collectors from a capture context. */
+static struct WifiRoom *mOut;
+static int mMax, mRooms, mBeaconsAny;
+
+static void note_room(const uint8_t *bssid, unsigned channel, const uint8_t *ies, size_t iesLength)
+{
+    if (mRooms >= mMax) return;
+    struct WifiRoom *room = &mOut[mRooms];
+    memset(room, 0, sizeof(*room));
+    memcpy(room->bssid, bssid, 6);
+    room->channel = (int) channel;
+    snprintf(room->ssid, sizeof(room->ssid), "%s", kRoomSsid);
+    static const char hex[] = "0123456789abcdef";
+    size_t kept = iesLength < sizeof(room->iesHex) / 2 ? iesLength : sizeof(room->iesHex) / 2;
+    for (size_t i = 0; i < kept; ++i) {
+        room->iesHex[2 * i] = hex[ies[i] >> 4];
+        room->iesHex[2 * i + 1] = hex[ies[i] & 15];
+    }
+    room->iesHex[2 * kept] = 0;
+    ++mRooms;
+}
+
+/* One captured frame: radiotap + 802.11 management. Beacons (subtype 8) carry the IEs. */
+static void capture_frame(const uint8_t *frame, ssize_t length)
+{
+    if (length < 36) return;
+    unsigned radiotapLength = frame[2] | frame[3] << 8;
+    if (radiotapLength < 8 || radiotapLength > (unsigned) length) return;
+    const uint8_t *dot11 = frame + radiotapLength;
+    if (length - radiotapLength < 36) return;
+    unsigned version = dot11[0] & 3, type = (dot11[0] >> 2) & 3, subtype = (dot11[0] >> 4) & 15;
+    if (version != 0 || type != 0) return; /* management frames only */
+    if (subtype != 8 && subtype != 5) return; /* beacon or probe response */
+    const uint8_t *bssid = dot11 + 10; /* addr3 = transmitter for beacons */
+    const uint8_t *ies = dot11 + 24 + 12; /* fixed parameters after the 24-byte header */
+    ssize_t iesLength = length - radiotapLength - 36;
+    if (iesLength < 2) return;
+    ++mBeaconsAny;
+    char ssid[33] = "";
+    size_t ssidEnd = 0;
+    int isRoom = 0;
+    for (ssize_t offset = 0; offset + 2 <= iesLength; ) {
+        unsigned tag = ies[offset], tagLength = ies[offset + 1];
+        if (offset + 2 + tagLength > iesLength) break;
+        if (tag == 0) {
+            size_t n = tagLength < 32 ? tagLength : 32;
+            memcpy(ssid, ies + offset + 2, n);
+            ssid[n] = 0;
+            ssidEnd = (size_t) (offset + 2 + tagLength);
+            isRoom = !strcmp(ssid, kRoomSsid);
+        }
+        offset += 2 + tagLength;
+    }
+    if (isRoom && ssidEnd) {
+        printf("monitor: beacon LDN da %02x%02x%02x%02x%02x%02x \"%s\" IEs %zu B\n",
+               bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], ssid,
+               (size_t) iesLength - ssidEnd);
+        note_room(bssid, sMonChannel, ies + ssidEnd, (size_t) iesLength - ssidEnd);
+    }
+}
+
+static unsigned sMonChannel;
+
+int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
+{
+    mOut = out;
+    mMax = max;
+    mRooms = 0;
+    mBeaconsAny = 0;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    sMonIfindex = 0;
+    int error = nl_create_monitor(fd, family, "monldn0");
+    if (error) {
+        printf("monitor: creazione monldn0 fallita (%s) — la combinazione di interfacce del\n",
+               strerror(-error));
+        printf("driver potrebbe non permettere monitor + station insieme.\n");
+        close(fd);
+        return error;
+    }
+    FILE *file = fopen("/sys/class/net/monldn0/ifindex", "r");
+    if (file) {
+        if (fscanf(file, "%d", &sMonIfindex) != 1) sMonIfindex = 0;
+        fclose(file);
+    }
+    if (!sMonIfindex) {
+        printf("monitor: monldn0 creata ma non trovata in sysfs\n");
+        close(fd);
+        return -EIO;
+    }
+    if ((error = iface_flags("monldn0", IFF_UP, 0))) {
+        printf("monitor: ifup fallito (%s)\n", strerror(-error));
+        nl_delete_monitor(fd, family, sMonIfindex);
+        close(fd);
+        return error;
+    }
+
+    int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (packet < 0) {
+        printf("monitor: socket AF_PACKET fallita (%s)\n", strerror(-errno));
+        nl_delete_monitor(fd, family, sMonIfindex);
+        close(fd);
+        return -errno;
+    }
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = sMonIfindex;
+    if (bind(packet, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        printf("monitor: bind fallita (%s)\n", strerror(-errno));
+        close(packet);
+        nl_delete_monitor(fd, family, sMonIfindex);
+        close(fd);
+        return -errno;
+    }
+    struct timeval tv = {0, 200 * 1000};
+    setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    printf("monitor: cattura per %u s sui canali 1-11 (interfacce: wlan0 resta attiva)\n", seconds);
+    time_t started = time(NULL);
+    static uint8_t buffer[8192];
+    for (unsigned channel = 1; channel <= 11 && time(NULL) - started < seconds; ++channel) {
+        if ((error = nl_set_channel(fd, family, sMonIfindex, channel))) {
+            printf("monitor: canale %u rifiutato (%s)\n", channel, strerror(-error));
+            continue;
+        }
+        sMonChannel = channel;
+        unsigned beaconsBefore = mBeaconsAny;
+        time_t slice = time(NULL);
+        while (time(NULL) - slice < 1 && time(NULL) - started < seconds) {
+            ssize_t got = read(packet, buffer, sizeof(buffer));
+            if (got > 0) capture_frame(buffer, got);
+        }
+        printf("monitor: ch%u beacon visti finora %u (+%u)\n", channel, mBeaconsAny,
+               mBeaconsAny - beaconsBefore);
+        if (mRooms) break; /* found the room: no need to keep hopping */
+    }
+    close(packet);
+    nl_delete_monitor(fd, family, sMonIfindex);
+    close(fd);
+    printf("monitor: fine cattura, %d beacon totali, %d stanze LDN\n", mBeaconsAny, mRooms);
+    return mRooms;
 }
 
 int wifi_scan_rooms(struct WifiRoom *out, int max)
