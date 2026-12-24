@@ -632,6 +632,119 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     return mRooms;
 }
 
+/* ---------------- M3a: AP through the system's vendor hostapd ---------------- */
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+#define AP_CONF "/data/local/tmp/ldndroid-ap.conf"
+#define AP_LOG "/data/local/tmp/ldndroid-ap.log"
+#define AP_SSID "TestLDN"
+#define HOSTAPD_BIN "/vendor/bin/hw/hostapd"
+#define HOSTAPD_LIB "/vendor/lib64:/vendor/lib64/hw"
+
+/* Later milestones replace this hand-written config with the room's: SSID "Nintendo",
+ * vendor_elements = the LDN advertisement IEs, wpa_psk = the CCMP key derived from
+ * prod.keys (M4). The structure is already what the real config will look like. */
+static int write_ap_config(void)
+{
+    FILE *conf = fopen(AP_CONF, "w");
+    if (!conf) return -errno;
+    fprintf(conf, "interface=wlan0\n");
+    fprintf(conf, "driver=nl80211\n");
+    fprintf(conf, "ssid=%s\n", AP_SSID);
+    fprintf(conf, "channel=6\n");
+    fprintf(conf, "hw_mode=g\n");
+    fprintf(conf, "auth_algs=1\n");
+    fprintf(conf, "wpa=0\n");
+    fclose(conf);
+    return 0;
+}
+
+static int log_contains(const char *needle)
+{
+    FILE *log = fopen(AP_LOG, "r");
+    if (!log) return 0;
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), log)) {
+        if (strstr(line, needle)) {
+            found = 1;
+            break;
+        }
+    }
+    fclose(log);
+    return found;
+}
+
+int wifi_ap_test(unsigned seconds)
+{
+    int error = write_ap_config();
+    if (error) {
+        printf("ap: config non scrivibile (%s)\n", strerror(-error));
+        return error;
+    }
+    printf("ap: config scritta in %s\n", AP_CONF);
+    system("svc wifi disable");
+    sleep(2);
+    iface_flags("wlan0", IFF_UP, 0); /* hostapd sets the AP type itself via nl80211 */
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int log = open(AP_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+            close(log);
+        }
+        setenv("LD_LIBRARY_PATH", HOSTAPD_LIB, 1);
+        execl(HOSTAPD_BIN, "hostapd", "-dd", AP_CONF, (char *) NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        printf("ap: fork fallita\n");
+        system("svc wifi enable");
+        return -errno;
+    }
+    printf("ap: hostapd avviato (pid %d), attendo AP-ENABLED (max %u s)…\n", (int) pid, seconds);
+    int enabled = 0;
+    for (unsigned i = 0; i < seconds; ++i) {
+        sleep(1);
+        if (kill(pid, 0) != 0) break; /* exited early: the log tells why */
+        if (log_contains("AP-ENABLED")) {
+            enabled = 1;
+            break;
+        }
+    }
+    if (enabled) {
+        printf("ap: AP-ENABLED — il telefono sta trasmettendo beacon \"%s\" (ch 6)!\n", AP_SSID);
+        printf("ap: verificabile ora da un altro dispositivo (cerca la rete %s)\n", AP_SSID);
+        sleep(5); /* keep it on briefly so the user can see it */
+    } else {
+        printf("ap: AP-ENABLED non visto — ultime righe di %s:\n", AP_LOG);
+        FILE *log = fopen(AP_LOG, "r");
+        if (log) {
+            char line[512];
+            unsigned shown = 0;
+            long length = 0;
+            fseek(log, 0, SEEK_END);
+            length = ftell(log);
+            fseek(log, length > 2048 ? length - 2048 : 0, SEEK_SET);
+            while (fgets(line, sizeof(line), log) && shown < 8) {
+                printf("  %s", line);
+                ++shown;
+            }
+            fclose(log);
+        }
+    }
+    kill(pid, SIGTERM);
+    waitpid(pid, NULL, 0);
+    system("svc wifi enable");
+    printf("ap: Wi-Fi riattivato\n");
+    return enabled ? 0 : -EIO;
+}
+
 int wifi_scan_rooms(struct WifiRoom *out, int max)
 {
     sOut = out;

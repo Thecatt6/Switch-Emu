@@ -56,23 +56,40 @@ Il protocollo seriale lato mGBA è MPL-2.0 e documentato (`mgba/src/gba/sio/esp3
 Il codice **derivato** dal firmware GB-Link (`ldn_wire.c` oggi; i moduli chiavi/adv in futuro) è
 **AGPL-3.0** e vive solo in `native/ldndroid/` (vedi `LICENSE.md` lì): il resto della repo resta MPL-2.0.
 
+## Risultati sul campo — architettura DECISA (test manuali con `iw`, 2026-12-24)
+
+| Test | Esito sul tuo A53 (`scsc_wlbt`) | Consequenza |
+|---|---|---|
+| scan trigger + dump cache | dump OK quando OneUI ha cache; senza cache: vuoto | discovery joiner = scan del framework + `scan trigger freq X duration N passive` (sintassi corretta: passive DOPO duration) |
+| SET_CHANNEL (dev/phy, ogni variante) | **EINVAL/EBUSY anche a radio libera** | il canale NON si imposta via nl80211 su questo driver |
+| monitor | retype `p2p0 ↔ monitor` **OK** (creare nuove interfacce: vietato) | cattura beacon possibile ma senza hop canali → poco utile per la discovery |
+| ROC / offchannel | rifiutati | no |
+| **hostapd** (`/vendor/bin/hw/hostapd` + config) | ✅✅ **AP-ENABLED, beacon "TestLDN" visibili da altro dispositivo** | **VIA HOST VERIFICATA**: il telefono può essere la stanza! |
+| wpa_supplicant vendor | presente (il Wi-Fi normale funziona) | via JOIN: associazione standard disponibile |
+
+**Decisione: l'M3 è la via HOST** — il telefono genera la config hostapd reale (SSID "Nintendo",
+`vendor_elements=` = advertisement LDN nei beacon, `wpa_psk=` = chiave CCMP derivata dalle
+`prod.keys` — hostapd la accetta raw) e lancia il binario vendor; la Switch fa join della stanza.
+Il demone poi serve la sessione LDN (auth + UDP + RFU1 bridge) come il firmware GB-Link.
+La via JOIN resta per quando hosta la Switch (scan fisso + wpa_supplicant).
+
 ## Stato e piano (milestone)
 
 | M | Cosa | Stato |
 |---|---|---|
-| M0 | Demone + protocollo seriale E2E (HELLO/BEGIN/KEYS/DONE/sessioni) | ✅ |
-| M0 | App: modalità "LDN nativo (root)", `DaemonLink` via `su`, binario nell'APK (estrazione ok) | ✅ |
-| M1 | **Probe reale sul telefono (A53 5G)**: AP ✅ monitor ✅ station ✅, canali 1-13, hostapd/wpa_supplicant presenti → **telefono compatibile** | ✅ |
-| M2 | **Scan LDN nel demone**: `LDN_SCAN` via nl80211 (TRIGGER_SCAN + GET_SCAN), beacon "Nintendo" → eventi `LDN_ROOM` (IEs raw in hex); `LDN_PONG`, `LDN_ADAPTER host`, `LDN_INFO` compatibili firmware | ✅ codice, ⏳ test sul campo |
-| M3 | **Sessione joiner**: decodifica advertisement (serve M4) + associazione (wpa_supplicant vendor o nl80211 CONNECT) + UDP + bridge RFU1 (`LDN_BRIDGE_START`) | ⏳ |
-| M3b | **Host**: AP via nl80211 START_AP o hostapd vendor + advertisement nei beacon + DHCP | ⏳ |
-| M4 | Chiavi: port `ldn_keys.c` (key ladder CCMP, SHA256) + auth (`ldn_auth_*`) — abilita la decodifica/creazione stanze reali | ⏳ |
+| M0 | Demone + protocollo seriale E2E | ✅ |
+| M0 | App: modalità "LDN nativo (root)", DaemonLink, binario nell'APK | ✅ |
+| M1 | Probe sul telefono: **radio compatibile** (AP/station/monitor dichiarati) | ✅ |
+| M2 | `LDN_SCAN` nl80211 + `LDN_ROOM` eventi + comandi firmware-compatibili | ✅ codice |
+| M2b | Monitor retype + cattura AF_PACKET (piano B cache) | ✅ codice |
+| **M3a** | **hostapd AP verificato sul campo** (beacon visibili!) + `ldndroid aptest` | ✅ **VERIFICATO** |
+| M3b | `LDN_CONFIG` reale: config hostapd con advertisement nei beacon + sessione UDP + bridge RFU1 | ⏳ (ultimo pezzo radio) |
+| M4 | Chiavi: port `ldn_keys.c` (key ladder CCMP) + auth `ldn_auth_*` | ⏳ |
 | M5 | Scambio completo Rosso Fuoco ↔ Switch, solo telefono | ⏳ |
 
-Note dal campo (A53 5G, `scsc_wlbt`): i dump nl80211 funzionano dopo i fix v5 (iftype flag-style +
-frequenze ri-avvolte); GET_SCAN è tornato vuoto nel probe (cache consumata o filtro HAL) — il
-piano B per l'M2 è un'interfaccia monitor dedicata (il driver dichiara il supporto) con cattura
-beacon via AF_PACKET. Il test M2 dirà quale strada serve.
+Nota: la scan T5 non ha visto la stanza della Switch in quel run (cache OneUI + sintassi
+corretta solo in un secondo momento): per il JOIN si rifà con `scan trigger freq 2437 duration
+200 passive`; per l'HOST non serve più — trasmettiamo noi i beacon.
 
 ## Risultati sul tuo telefono (avanzamento)
 

@@ -15,6 +15,7 @@
 #include "dispatch.h"
 #include "ldn_wire.h"
 #include "transport.h"
+#include "wifi.h"
 #include "wifi_probe.h"
 
 #define DEFAULT_PORT 54242
@@ -68,6 +69,9 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "probe")) {
         return wifi_probe_report();
     }
+    if (argc >= 2 && !strcmp(argv[1], "aptest")) {
+        return wifi_ap_test(12);
+    }
     if (argc >= 2 && !strcmp(argv[1], "serve")) {
         int port = DEFAULT_PORT;
         for (int i = 2; i + 1 < argc; i += 2) {
@@ -78,6 +82,6 @@ int main(int argc, char **argv)
         }
         return serve(port);
     }
-    fprintf(stderr, "uso: ldndroid probe | ldndroid serve [--port N]\n");
+    fprintf(stderr, "uso: ldndroid probe | ldndroid aptest | ldndroid serve [--port N]\n");
     return 2;
 }

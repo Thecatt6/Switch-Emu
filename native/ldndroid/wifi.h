@@ -29,6 +29,11 @@ int wifi_scan_rooms(struct WifiRoom *out, int max);
  * path. Same return convention as wifi_scan_rooms. */
 int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
 
+/* M3a: start an AP through the system's vendor hostapd (VERIFIED on scsc_wlbt: real beacons
+ * visible from other devices). Config and log live in /data/local/tmp; the Wi-Fi framework
+ * is disabled for the test and re-enabled afterwards. 0 = AP-ENABLED seen. */
+int wifi_ap_test(unsigned seconds);
+
 /* Number of networks seen in the last scan (diagnostic). */
 int wifi_last_scan_networks(void);
 
