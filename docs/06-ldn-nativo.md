@@ -60,18 +60,19 @@ Il codice **derivato** dal firmware GB-Link (`ldn_wire.c` oggi; i moduli chiavi/
 
 | M | Cosa | Stato |
 |---|---|---|
-| M0 | Demone + protocollo seriale E2E (HELLO/BEGIN/KEYS/DONE/sessioni, testato da client esterno) | ✅ fatto |
-| M0 | App: modalità "LDN nativo (root)", `DaemonLink` via `su`, binario nell'APK | ✅ fatto |
-| M0 | `ldndroid probe`: root, phys/mode/canali via nl80211, binari di sistema | ✅ fatto |
-| M1 | **Probe reale sul tuo telefono**: `adb push` + `su -c ./ldndroid probe` → il verdetto decidesse tutto | ⏳ serve hardware |
-| M2 | **Joiner**: scan beacon (vendor IEs) + wpa_supplicant assoc + UDP → *primo test contro una Switch che hosta* | ⏳ |
-| M3 | **Host**: hostapd + advertisement (vendor_elements) + DHCP + UDP | ⏳ |
-| M4 | Chiavi: port `ldn_keys.c` (key ladder CCMP) + auth (`ldn_auth_*`) + secure storage | ⏳ |
+| M0 | Demone + protocollo seriale E2E (HELLO/BEGIN/KEYS/DONE/sessioni) | ✅ |
+| M0 | App: modalità "LDN nativo (root)", `DaemonLink` via `su`, binario nell'APK (estrazione ok) | ✅ |
+| M1 | **Probe reale sul telefono (A53 5G)**: AP ✅ monitor ✅ station ✅, canali 1-13, hostapd/wpa_supplicant presenti → **telefono compatibile** | ✅ |
+| M2 | **Scan LDN nel demone**: `LDN_SCAN` via nl80211 (TRIGGER_SCAN + GET_SCAN), beacon "Nintendo" → eventi `LDN_ROOM` (IEs raw in hex); `LDN_PONG`, `LDN_ADAPTER host`, `LDN_INFO` compatibili firmware | ✅ codice, ⏳ test sul campo |
+| M3 | **Sessione joiner**: decodifica advertisement (serve M4) + associazione (wpa_supplicant vendor o nl80211 CONNECT) + UDP + bridge RFU1 (`LDN_BRIDGE_START`) | ⏳ |
+| M3b | **Host**: AP via nl80211 START_AP o hostapd vendor + advertisement nei beacon + DHCP | ⏳ |
+| M4 | Chiavi: port `ldn_keys.c` (key ladder CCMP, SHA256) + auth (`ldn_auth_*`) — abilita la decodifica/creazione stanze reali | ⏳ |
 | M5 | Scambio completo Rosso Fuoco ↔ Switch, solo telefono | ⏳ |
 
-Rischi noti: il supporto AP/monitor/injection varia per **chip** (Qualcomm/MediaTek/Broadcom) — il
-probe M1 dice subito cosa è possibile; hostapd assente su alcuni build (si shippa un binario
-statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disable` o `stop`).
+Note dal campo (A53 5G, `scsc_wlbt`): i dump nl80211 funzionano dopo i fix v5 (iftype flag-style +
+frequenze ri-avvolte); GET_SCAN è tornato vuoto nel probe (cache consumata o filtro HAL) — il
+piano B per l'M2 è un'interfaccia monitor dedicata (il driver dichiara il supporto) con cattura
+beacon via AF_PACKET. Il test M2 dirà quale strada serve.
 
 ## Risultati sul tuo telefono (avanzamento)
 

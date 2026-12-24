@@ -1,0 +1,30 @@
+/* ldndroid: radio scan engine (M2). MPL-2.0 original code.
+ *
+ * Triggers an nl80211 scan on wlan0 (the framework-managed interface: commands work on it,
+ * as verified on the target device) and collects the cached results (GET_SCAN), extracting
+ * every beacon with the LDN room SSID. The result cache of some vendor drivers is picky about
+ * who reads it; if it stays empty the fallback (next milestone) is a dedicated monitor
+ * interface — the radio reports MONITOR support.
+ */
+#ifndef LDNDROID_WIFI_H
+#define LDNDROID_WIFI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct WifiRoom {
+    uint8_t bssid[6];
+    int channel;
+    char ssid[33];
+    /* The beacon IEs after the SSID (vendor IEs and co.), hex encoded, room payload inside. */
+    char iesHex[520];
+};
+
+/* One scan round trip; returns the number of LDN rooms found (at most `max`), or a negative
+ * errno on failure. Also fills `out` with the rooms. Diagnostics go to stdout. */
+int wifi_scan_rooms(struct WifiRoom *out, int max);
+
+/* Number of networks seen in the last scan (diagnostic). */
+int wifi_last_scan_networks(void);
+
+#endif

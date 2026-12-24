@@ -72,6 +72,27 @@ void ldn_wire_send_rfu(const uint8_t *frame, size_t length)
 
 bool ldn_wire_active(void) { return active; }
 void ldn_wire_session(uint32_t value) { session = value; }
+
+/* ldndroid: like the firmware's asynchronous prints (a quiet request id is what makes the
+ * frame an EVENT for the mGBA host, e.g. LDN_ROOM lines). */
+void ldn_wire_send_line(const char *format, ...)
+{
+    char line[600];
+    va_list ap;
+    va_start(ap, format);
+    int n = vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    if (n < 0 || (size_t) n >= sizeof(line)) return;
+    if (!active) {
+        printf("%s\n", line);
+        return;
+    }
+    const uint32_t saved = request;
+    request = 0;
+    ldn_wire_printf("%s\n", line);
+    request = saved;
+}
+
 void ldn_wire_enable(void)
 {
     active = true;
