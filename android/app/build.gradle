@@ -19,6 +19,13 @@ android {
     buildTypes {
         release { minifyEnabled false; signingConfig signingConfigs.debug }
     }
+    // Extract the native libraries into nativeLibraryDir at install time: libldndroid.so is not
+    // only linked, it is *executed* (via su) as the LDN daemon, so it must exist as a real file.
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     externalNativeBuild {
         cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' }
     }

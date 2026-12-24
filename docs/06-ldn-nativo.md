@@ -73,6 +73,20 @@ Rischi noti: il supporto AP/monitor/injection varia per **chip** (Qualcomm/Media
 probe M1 dice subito cosa è possibile; hostapd assente su alcuni build (si shippa un binario
 statico); l'istanza wpa_supplicant di sistema va fermata prima (`svc wifi disable` o `stop`).
 
+## Risultati sul tuo telefono (avanzamento)
+
+- ✅ root sì; **`wpa_supplicant` e `hostapd` presenti** in `/vendor/bin/hw/` → la strada radio
+  standard è disponibile sul tuo dispositivo
+- ✅ probe v1: **AP, monitor e station supportati dalla radio** (esattamente le capability che
+  servono, come un ESP32)
+- ⚠️ probe v2 (Wi-Fi acceso): wiphy tornato **vuoto** → sospetto **CAP_NET_ADMIN mancante nel
+  dominio di `su`** (uid 0 ≠ tutte le capability: KernelSU/APatch su kernel vendor spesso le
+  limitano; il kernel *filtra* i dump nl80211 senza CAP_NET_ADMIN). Il probe v3 stampa `CapEff`
+  (bit 12 = CAP_NET_ADMIN), il driver della chip, il kernel, e fa un `TRIGGER_SCAN` diagnostico:
+  se risponde `EPERM`/`Operation not permitted` la causa è confermata (non è la radio!)
+- ✅ dalla build con `useLegacyPackaging`: **non serve più copiare `libldndroid.so` a mano** —
+  l'installazione estrae le librerie native in `nativeLibraryDir` e il demone è subito eseguibile
+
 ## Provare subito il probe sul tuo telefono — niente da compilare
 
 **Non serve il PC** (né JDK/NDK): il workflow compila già tutto. Due strade:

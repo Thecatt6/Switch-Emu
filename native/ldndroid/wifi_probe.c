@@ -19,8 +19,11 @@
 #include <linux/nl80211.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 /* The kernel may OR the attribute type with NLA_F_NESTED / NLA_F_NET_BYTEORDER. */
@@ -241,6 +244,51 @@ static void parse_bss(const struct nlmsghdr *nh)
     }
 }
 
+static int wlan_ifindex(void)
+{
+    FILE *file = fopen("/sys/class/net/wlan0/ifindex", "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
+/* A real scan request: it wakes the driver/firmware (an empty-capability dump may simply be a
+ * radio napping) and its error code is a direct privilege diagnostic — without CAP_NET_ADMIN
+ * the kernel refuses it with EPERM. */
+static int nl80211_trigger_scan(int fd, int familyId)
+{
+    int ifindex = wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        struct nlattr attr;
+        int ifindex;
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.attr.nla_type = NL80211_ATTR_IFINDEX;
+    request.attr.nla_len = NLA_HDRLEN + sizeof(request.ifindex);
+    memcpy((char *) &request.attr + NLA_HDRLEN, &ifindex, sizeof(request.ifindex));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh) + NLA_ALIGN(request.attr.nla_len));
+    request.nh.nlmsg_type = familyId;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = NL80211_CMD_TRIGGER_SCAN;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[4096];
+    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+    if (got < 0) return -errno;
+    struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+    if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
+    if (nh->nlmsg_type == NLMSG_ERROR) {
+        const struct nlmsgerr *err = NLMSG_DATA(nh);
+        return err->error ? -err->error : 0; /* the ACK arrives as an error with code 0 */
+    }
+    return 0;
+}
+
 static int nl80211_family_id(int fd)
 {
     struct {
@@ -325,11 +373,87 @@ static int probe_binaries(void)
     return any;
 }
 
+static int has_wlan_interface(void)
+{
+    DIR *dir = opendir("/sys/class/net");
+    if (!dir) return 0;
+    struct dirent *entry;
+    int found = 0;
+    while ((entry = readdir(dir))) {
+        if (!strncmp(entry->d_name, "wlan", 4)) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+/* uid 0 is not everything: the kernel filters nl80211 dumps (capabilities, channels,
+ * interfaces) without CAP_NET_ADMIN, and su domains differ (Magisk vs KernelSU/APatch). The
+ * effective capability set is the first thing to look at when a report comes back empty. */
+static void print_caps(void)
+{
+    FILE *file = fopen("/proc/self/status", "r");
+    if (!file) return;
+    char line[256];
+    unsigned long long effective = 0;
+    while (fgets(line, sizeof(line), file)) {
+        if (!strncmp(line, "CapEff:", 7)) {
+            effective = strtoull(line + 7, NULL, 16);
+        }
+    }
+    fclose(file);
+    printf("CapEff: %016llx  → CAP_NET_ADMIN(%d): %s, CAP_NET_RAW(%d): %s\n", effective,
+           12, (effective >> 12) & 1 ? "sì" : "NO", 13, (effective >> 13) & 1 ? "sì" : "no");
+    if (!((effective >> 12) & 1)) {
+        printf("  senza CAP_NET_ADMIN il kernel FILTRA i dump nl80211: capability e canali\n");
+        printf("  appaiono vuoti anche da root. È una limitazione del dominio di su (KernelSU/APatch\n");
+        printf("  su kernel vendor), non della radio: si risolve eseguendo il demone in un dominio\n");
+        printf("  privilegiato o via 'su -mm'/'adb root' dove disponibile.\n");
+    }
+}
+
+/* A powered-off chip registers an empty wiphy (no capabilities, no interfaces): several
+ * reports of "the radio can do nothing" were just the Wi-Fi turned off. With root the probe
+ * enables it and waits for wlan0 instead of reporting a verdict on a sleeping radio. */
+static void ensure_wifi_on(void)
+{
+    if (has_wlan_interface()) {
+        printf("\n-- stato radio --\n  interfaccia wlan presente: Wi-Fi acceso, procedo\n");
+        return;
+    }
+    printf("\n-- stato radio --\n  Wi-Fi spento (nessuna wlan in /sys/class/net): provo ad accenderlo…\n");
+    int enabled = -1;
+    if (access("/system/bin/svc", 0 /* F_OK */) == 0) {
+        enabled = system("svc wifi enable");
+    }
+    if (enabled != 0 && access("/system/bin/cmd", 0 /* F_OK */) == 0) {
+        system("cmd wifi set-wifi-enabled enabled");
+    }
+    for (int second = 0; second < 12; ++second) {
+        if (has_wlan_interface()) {
+            printf("  wlan0 disponibile dopo %d s: procedo (aspetto 2 s che il driver registri le capability…)\n",
+                   second + 1);
+            sleep(2);
+            return;
+        }
+        sleep(1);
+    }
+    printf("  wlan0 non è comparsa in 12 s: il report qui sotto può risultare vuoto. Accendi il Wi-Fi e riprova.\n");
+}
+
 int wifi_probe_report(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("== ldndroid probe ==\n");
     printf("root: %s (uid %d)\n", geteuid() == 0 ? "sì" : "no", geteuid());
+    struct utsname kernel;
+    if (uname(&kernel) == 0) {
+        printf("kernel: %s %s\n", kernel.release, kernel.machine);
+    }
+    print_caps();
+    ensure_wifi_on();
 
     int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
     if (fd < 0) {
@@ -349,6 +473,21 @@ int wifi_probe_report(void)
     sAp = sMonitor = sStation = sChannels24 = 0;
     int error = nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
     if (error) printf("GET_WIPHY: errore %s\n", strerror(-error));
+    if (!sAp && !sMonitor && !sStation && !sChannels24) {
+        printf("  capability vuote al primo dump: provo una scan reale per svegliare il driver…\n");
+        int scanError = nl80211_trigger_scan(fd, family);
+        if (scanError) {
+            printf("  TRIGGER_SCAN: errore %s\n", strerror(-scanError));
+            printf("  → con un dump filtrato nonostante uid 0, la causa tipica è CAP_NET_ADMIN\n");
+            printf("    mancante nel dominio di su (vedi CapEff in alto), non la radio.\n");
+        } else {
+            printf("  TRIGGER_SCAN accettato: attendo 4 s che finisca, poi ripeto il dump…\n");
+            sleep(4);
+        }
+        sAp = sMonitor = sStation = sChannels24 = 0;
+        error = nl80211_dump(fd, family, NL80211_CMD_GET_WIPHY, parse_wiphy);
+        if (error) printf("GET_WIPHY (2o tentativo): errore %s\n", strerror(-error));
+    }
     printf("\n-- interfacce esistenti --\n");
     error = nl80211_dump(fd, family, NL80211_CMD_GET_INTERFACE, parse_interface);
     if (error) printf("GET_INTERFACE: errore %s\n", strerror(-error));
@@ -356,25 +495,40 @@ int wifi_probe_report(void)
     sScanCount = 0;
     error = nl80211_dump(fd, family, NL80211_CMD_GET_SCAN, parse_bss);
     if (error) printf("GET_SCAN: errore %s\n", strerror(-error));
-    if (!sScanCount) printf("  (nessuna rete in cache: attiva il Wi-Fi e riprova)\n");
+    if (!sScanCount) printf("  (nessuna rete in cache)\n");
     close(fd);
 
     printf("\n-- binari di sistema --\n");
-    probe_binaries();
+    int bins = probe_binaries();
 
     printf("\n-- verdetto --\n");
+    if (!sAp && !sMonitor && !sStation && !sChannels24) {
+        printf("capability ancora vuote dopo il retry. Cause possibili, in ordine di probabilità:\n");
+        printf("1) CAP_NET_ADMIN mancante nel dominio di su (confronta CapEff in alto: bit 12);\n");
+        printf("2) dominio SELinux del vendor che concede i dump nl80211 solo all'HAL Wi-Fi;\n");
+        printf("3) driver che espone i wiphy solo con la radio completamente inizializzata.\n");
+        printf("Prossimo passo: eseguire il probe anche via 'adb shell su -c' e confrontare CapEff.\n");
+    }
     printf("2.4 GHz canali 1-11: %s (%u trovati)\n", sChannels24 ? "sì" : "no", sChannels24);
     if (sAp && sChannels24) {
         printf("modalità host (AP): possibile (advertisement nei beacon: da verificare sul campo)\n");
+    } else if (sAp || sStation || sMonitor) {
+        printf("modalità host (AP): %s\n", sAp ? "possibile su questa radio, canali da confermare" : "no (ma station/monitor sì)");
     } else {
         printf("modalità host (AP): NON possibile su questa radio\n");
     }
     if (sMonitor) {
         printf("modalità joiner (scan beacon custom): probabile (da verificare sul campo)\n");
+    } else if (sStation) {
+        printf("modalità joiner: via scan standard/wpa_supplicant (limitata)\n");
     } else {
-        printf("modalità joiner: solo via scan standard (limitata)\n");
+        printf("modalità joiner: da determinare\n");
     }
-    printf("hostapd/wpa_supplicant: se assenti non bloccano nulla — il demone userà nl80211 diretto\n");
-    printf("(START_AP / CONNECT) oppure binari statici nell'APK.\n");
+    if (bins) {
+        printf("wpa_supplicant/hostapd: presenti nel sistema — il demone li userà (M2/M3)\n");
+    } else {
+        printf("hostapd/wpa_supplicant assenti: il demone userà nl80211 diretto (START_AP / CONNECT)\n");
+        printf("oppure binari statici nell'APK.\n");
+    }
     return (sAp || sMonitor) && sChannels24 ? 0 : 1;
 }
