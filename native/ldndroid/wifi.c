@@ -758,6 +758,7 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
 static const uint8_t kAdvMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0x01, 0x01};
 static int sAdvSeen, sAdvChannel;
 static uint32_t sAdvCrc;
+static int sBeacons, sProbes, sManagements;
 
 static void hex_into(char *out, size_t cap, const uint8_t *data, size_t length)
 {
@@ -777,6 +778,9 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
     if ((ssize_t) radiotap + 24 > length) return;
     const uint8_t *dot11 = frame + radiotap;
     if ((dot11[0] & 0x0c) != 0) return;                 /* not a management frame */
+    ++sManagements;
+    if ((dot11[0] & 0xf0) == 0x80) ++sBeacons;           /* beacon: proves the capture works */
+    if ((dot11[0] & 0xf0) == 0x40) ++sProbes;            /* probe request: someone is scanning */
     if ((dot11[0] & 0xf0) != 0xd0) return;               /* not an action frame */
     const uint8_t *body = dot11 + 24;
     ssize_t bodyLength = length - (ssize_t) radiotap - 24;
@@ -830,7 +834,9 @@ int wifi_sniff_adv(unsigned seconds, int channel)
         close(fd);
         return error;
     }
-    if ((error = monitor_prepare_channels(fd, family, &setup))) {
+    /* follow mode must not touch the radio at all: our AP owns the channel and tearing wlan0
+     * down would kill the very room we are trying to watch */
+    if (channel != 0 && (error = monitor_prepare_channels(fd, family, &setup))) {
         monitor_teardown(fd, family, &setup);
         close(fd);
         return error;
@@ -857,8 +863,21 @@ int wifi_sniff_adv(unsigned seconds, int channel)
 
     sAdvSeen = 0;
     sAdvCrc = 0;
+    sBeacons = sProbes = sManagements = 0;
     static uint8_t buffer[8192];
-    if (channel > 0) {
+    if (channel == 0) {
+        /* follow mode: no channel control at all. Used while our own room is on the air, so
+         * the radio is already tuned to that channel and a chip that refuses to retune can
+         * still be listened to. */
+        sAdvChannel = 0;
+        printf("sniff: advertisement LDN sul canale corrente, %u s (nessun cambio canale)\n",
+               seconds);
+        time_t started = time(NULL);
+        while (time(NULL) - started < (time_t) seconds) {
+            ssize_t got = read(packet, buffer, sizeof(buffer));
+            if (got > 0) sniff_frame(buffer, got);
+        }
+    } else if (channel > 0) {
         printf("sniff: advertisement LDN, canale %d, %u s\n", channel, seconds);
         if ((error = nl_set_channel(fd, family, setup.ifindex, channel))) {
             printf("sniff: canale %d rifiutato (%s)\n", channel, strerror(-error));
@@ -886,7 +905,12 @@ int wifi_sniff_adv(unsigned seconds, int channel)
     close(packet);
     monitor_teardown(fd, family, &setup);
     close(fd);
-    printf("sniff: %d advertisement LDN distinti visti\n", sAdvSeen);
+    printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
+           sManagements, sBeacons, sProbes, sAdvSeen);
+    if (sManagements == 0)
+        printf("sniff: nessun frame ricevuto: la cattura non funziona (il canale non e' sintonizzato)\n");
+    else if (sAdvSeen == 0)
+        printf("sniff: la cattura funziona ma nessun advertisement e' passato: i frame non ci sono\n");
     return sAdvSeen;
 }
 

@@ -360,6 +360,7 @@ int main(int argc, char **argv)
         for (int i = 2; i < argc; ++i) {
             if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = (unsigned) atoi(argv[++i]);
             else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--follow")) channel = 0; /* no retune: current channel */
         }
         int found = wifi_sniff_adv(seconds, channel);
         printf("ldndroid scan: %d advertisement LDN%s\n", found,
@@ -386,6 +387,8 @@ int main(int argc, char **argv)
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
             "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
             "       | ldndroid decode <hex dell'advertisement>\n"
+            "  scan --follow: non cambia canale, ascolta quello corrente (utile mentre la\n"
+            "             stanza e' in onda: la radio e' gia' sintonizzata)\n"
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"

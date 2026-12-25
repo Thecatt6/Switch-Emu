@@ -30,7 +30,8 @@ int wifi_scan_rooms(struct WifiRoom *out, int max);
 int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
 
 /* Sniffs the LDN advertisement action frames themselves (not the beacons) on 1/6/11, or on
- * `channel` if > 0. A real console's room is the ground truth to compare our own frame with.
+ * `channel` if > 0, or on the current channel without retuning if `channel` is 0 (a chip that
+ * refuses to retune can still be listened to while our room holds the radio). A real console's room is the ground truth to compare our own frame with.
  * Returns how many LDN advertisements were seen, or a negative errno. */
 int wifi_sniff_adv(unsigned seconds, int channel);
 

@@ -198,7 +198,6 @@ int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t 
     used += (size_t) snprintf(out + used, cap - used, "<- ssid (16 B)\n");
 
     const uint8_t *data = NULL;
-    uint8_t *plain = NULL;
     if (enc == 1) {
         if (len < 84 + size) return 0;
         uint8_t copy[2048], digest[32];
@@ -224,7 +223,6 @@ int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t 
         used += (size_t) snprintf(out + used, cap - used, "gcm: %s\n",
                                   ok == 1 ? "decifrato" : "tag non valido (chiavi sbagliate?)");
         if (ok != 1) return 1;
-        plain = buffer;
         data = buffer;
     } else {
         used += (size_t) snprintf(out + used, cap - used, "enc %u non gestito\n", enc);
