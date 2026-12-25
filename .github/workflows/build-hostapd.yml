@@ -109,7 +109,7 @@ jobs:
           CONFIG_SAE_PK=
           CONFIG_OWE=
           CONFIG_PASN=
-          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3
+          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -D_GNU_SOURCE
           EOF
           make clean || true
           make -j4 \
