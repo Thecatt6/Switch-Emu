@@ -44,6 +44,15 @@ void ldn_room_set_udp_in(void (*fn)(const uint8_t ip[4], const uint8_t *data, si
 /* A datagram the game wants on the air (from the serial LDN_UDP path). */
 int ldn_room_udp_out(const char *ipText, const uint8_t *data, size_t len);
 
+/* Diagnostic: sends `count` advertisement frames back to back and reports how much the
+ * interface's transmit counter moved. A driver that accepts the frame and drops it shows a
+ * delta near zero, which is invisible from the send path (dont_wait_ack gives no status). */
+int ldn_room_adv_probe(int count, unsigned *delta);
+
+/* The action frame as it goes on the air (24-byte header + advertisement body), for a log
+ * dump: used to compare our bytes with a capture. Returns the length, 0 if the room is down. */
+size_t ldn_room_adv_frame(uint8_t *out, size_t cap);
+
 /* Loads keys from "name=32hex" lines (kek/gen/master00/master12) — the standalone
  * test path. Never logs values. 0 ok. */
 int ldn_room_load_keys_file(const char *path);

@@ -903,6 +903,57 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     return 0;
 }
 
+size_t ldn_room_adv_frame(uint8_t *out, size_t cap)
+{
+    if (!room.running || !out || !room.advLen || 24 + room.advLen > cap) return 0;
+    memset(out, 0, 24);
+    out[0] = 0xd0;
+    memset(out + 4, 0xff, 6);
+    memcpy(out + 10, room.apMac, 6);
+    memcpy(out + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
+    memcpy(out + 24, room.adv, room.advLen);
+    return 24 + room.advLen;
+}
+
+static unsigned read_tx_packets(void)
+{
+    FILE *f = fopen("/sys/class/net/wlan0/statistics/tx_packets", "r");
+    unsigned value = 0;
+    if (!f) return 0;
+    if (fscanf(f, "%u", &value) != 1) value = 0;
+    fclose(f);
+    return value;
+}
+
+int ldn_room_adv_probe(int count, unsigned *delta)
+{
+    if (!room.running || !room.advLen) return -ENODEV;
+    if (count < 1) count = 1;
+    if (count > 1000) count = 1000;
+    unsigned freq = 2407 + 5 * (unsigned) room.channel;
+    /* flush a short settling window so the beacons already in flight do not pollute the count */
+    usleep(20 * 1000);
+    unsigned before = read_tx_packets();
+    int accepted = 0, lastError = 0;
+    for (int i = 0; i < count; ++i) {
+        uint8_t frame[24 + sizeof(room.adv)];
+        memset(frame, 0, 24);
+        frame[0] = 0xd0;
+        memset(frame + 4, 0xff, 6);
+        memcpy(frame + 10, room.apMac, 6);
+        memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
+        memcpy(frame + 24, room.adv, room.advLen);
+        int error = wifi_send_frame(frame, 24 + room.advLen, freq);
+        if (error < 0) lastError = error;
+        else ++accepted;
+    }
+    usleep(20 * 1000);
+    unsigned after = read_tx_packets();
+    if (delta) *delta = after >= before ? after - before : 0;
+    if (accepted < count) return lastError ? lastError : -EIO;
+    return 0;
+}
+
 void ldn_room_stop(void)
 {
     if (!room.running) return;

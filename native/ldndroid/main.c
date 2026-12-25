@@ -107,6 +107,7 @@ static int keys_report(int argc, char **argv)
 static int host_standalone(int argc, char **argv)
 {
     int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
+    int dumpAdv = 0, advProbe = 0;
     uint64_t commId = LDN_FRLG_COMM_ID;
     int sceneId = LDN_FRLG_SCENE_ID;
     const char *name = "LDNDROID", *keysArg = NULL;
@@ -133,6 +134,8 @@ static int host_standalone(int argc, char **argv)
                 return 2;
             }
         }
+        else if (!strcmp(argv[i], "--dump-adv")) dumpAdv = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--adv-probe")) advProbe = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--commid") && i + 1 < argc) commId = strtoull(argv[++i], NULL, 16);
     }
@@ -195,6 +198,38 @@ static int host_standalone(int argc, char **argv)
         } else {
             fprintf(stderr, "ldndroid: bridge Pia non avviato (vedi sopra); la stanza resta su\n");
         }
+    }
+    /* Diagnostics for "the room is on the air but the game does not list it": dump the exact
+     * action frame, then check whether the driver really transmits what it accepted. */
+    if (dumpAdv) {
+        static uint8_t frame[24 + 1536];
+        size_t length = ldn_room_adv_frame(frame, sizeof(frame));
+        if (length) {
+            fprintf(stderr, "ldndroid: advertisement %zu byte (frame completo):\n  ",
+                    length);
+            for (size_t i = 0; i < length; ++i) {
+                fprintf(stderr, "%02x", frame[i]);
+                if ((i + 1) % 32 == 0) fprintf(stderr, "\n  ");
+            }
+            fprintf(stderr, "\n");
+        } else {
+            fprintf(stderr, "ldndroid: nessun advertisement da mostrare\n");
+        }
+    }
+    if (advProbe) {
+        unsigned delta = 0;
+        int error;
+        fprintf(stderr, "ldndroid: sonda di trasmissione, 3 s...\n");
+        sleep(3);
+        error = ldn_room_adv_probe(200, &delta);
+        fprintf(stderr,
+                "LDN_ROOM adv-probe: 200 frame inviati, driver=%s, tx_packets +%u %s\n",
+                error ? strerror(-error) : "accettati", delta,
+                delta >= 150 ? "(i frame PARTONO)" : "(il driver li sta scartando in silenzio)");
+        if (delta < 150)
+            fprintf(stderr,
+                    "  In questo caso l'advertisement non arriva mai alla console: non e' un\n"
+                    "  problema di formato ma di trasmissione (nl80211 su questa interfaccia).\n");
     }
     fprintf(stderr,
             "ldndroid: stanza attiva (ch %d, %s). SSID esadecimale %s. Ctrl+C per fermare\n"
@@ -299,12 +334,17 @@ int main(int argc, char **argv)
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
+            "       [--dump-adv] [--adv-probe]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
             "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
             "  --adv:    tipo di cifratura dichiarato nell'advertisement (gcm = default)\n"
             "  --addr3:  indirizzo 3 del frame (ap = BSSID, bc = broadcast come GB-Link)\n"
             "  --scene:  game mode nell'advertisement (default 22287, Direct Corner FRLG)\n"
+            "  --dump-adv: stampa l'action frame esatto che va in onda (per confrontarlo con\n"
+            "             una cattura)\n"
+            "  --adv-probe: verifica con i contatori dell'interfaccia se il driver trasmette\n"
+            "             davvero i frame che accetta (dont_wait_ack non lo direbbe)\n"
             "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"
             "             pia-modules, all)\n"
             "       | ldndroid serve [--port N]\n");
