@@ -322,7 +322,8 @@ int ldn_aes128_gcm(const uint8_t *key, size_t key_len, const uint8_t *nonce, siz
                    const uint8_t *aad, size_t aad_len, const uint8_t *in, size_t in_len,
                    uint8_t *out, uint8_t *tag, size_t tag_len, int enc)
 {
-    if (key_len != 16 || tag_len != 16) return -1;
+    /* shortened tags (Pia uses 8 bytes, GCM spec allows 4..16) */
+    if (key_len != 16 || tag_len < 4 || tag_len > 16) return -1;
     uint8_t rk[176], h[16], j0[16], eky0[16], s[16];
     ldn_aes128_expand(key, rk);
     memset(h, 0, 16);
@@ -369,9 +370,9 @@ int ldn_aes128_gcm(const uint8_t *key, size_t key_len, const uint8_t *nonce, siz
     }
     for (int i = 0; i < 16; ++i) tmp_tag[i] ^= eky0[i];
     int ok = 0;
-    for (int i = 0; i < 16; ++i) ok |= tmp_tag[i] ^ tag[i];
+    for (size_t i = 0; i < tag_len; ++i) ok |= tmp_tag[i] ^ tag[i];
     memset(rk, 0, sizeof(rk));
     if (!enc && ok) return 0;   /* tag mismatch on decrypt */
-    memcpy(tag, tmp_tag, 16);
+    memcpy(tag, tmp_tag, tag_len);
     return 1;
 }
