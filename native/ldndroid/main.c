@@ -107,7 +107,7 @@ static int keys_report(int argc, char **argv)
 static int host_standalone(int argc, char **argv)
 {
     int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
-    int dumpAdv = 0, advProbe = 0, advTxMonitor = 0;
+    int dumpAdv = 0, advProbe = 0, advTxMonitor = 0, advSelfcheck = 0;
     uint64_t commId = LDN_FRLG_COMM_ID;
     int sceneId = LDN_FRLG_SCENE_ID, ldnVersion = 0;
     const char *name = "LDNDROID", *keysArg = NULL;
@@ -145,6 +145,7 @@ static int host_standalone(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--dump-adv")) dumpAdv = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--adv-probe")) advProbe = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--adv-selfcheck")) advSelfcheck = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--commid") && i + 1 < argc) commId = strtoull(argv[++i], NULL, 16);
     }
@@ -225,6 +226,24 @@ static int host_standalone(int argc, char **argv)
             fprintf(stderr, "\n");
         } else {
             fprintf(stderr, "ldndroid: nessun advertisement da mostrare\n");
+        }
+    }
+    if (advSelfcheck) {
+        /* one command, one answer: the room keeps transmitting and we listen to ourselves on
+         * the same monitor interface, so nothing can be misread as "nothing happened" */
+        int seen;
+        fprintf(stderr, "ldndroid: auto-verifica, 12 s di ascolto delle nostre trasmissioni...\n");
+        sleep(4);
+        seen = wifi_sniff_own_adv(12);
+        if (seen < 0) {
+            fprintf(stderr,
+                    "LDN_ROOM adv-selfcheck: non ho un'interfaccia monitor da ascoltare (%s):\n"
+                    "  serve --adv-tx monitor, altrimenti non c'e' niente da verificare\n",
+                    strerror(-seen));
+        } else {
+            fprintf(stderr, "LDN_ROOM adv-selfcheck: %d advertisement nostri in onda %s\n", seen,
+                    seen > 0 ? "=> LA TRASMISSIONE FUNZIONA"
+                             : "=> i frame non escono (vedi le righe sniff sopra)");
         }
     }
     if (advProbe) {
@@ -402,6 +421,7 @@ int main(int argc, char **argv)
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
             "       [--dump-adv] [--adv-probe] [--ldn-version N] [--adv-tx monitor]\n"
+            "       [--adv-selfcheck]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
             "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
@@ -414,6 +434,8 @@ int main(int argc, char **argv)
             "             firmware molto piu' nuovo puo' scartare un advertisement vecchio\n"
             "  --dump-adv: stampa l'action frame esatto che va in onda (per confrontarlo con\n"
             "             una cattura)\n"
+            "  --adv-selfcheck: con --adv-tx monitor, ascolta se stesso e dice se gli\n"
+            "             advertisement escono davvero (una sola riga di risposta)\n"
             "  --adv-probe: verifica con i contatori dell'interfaccia se il driver trasmette\n"
             "             davvero i frame che accetta (dont_wait_ack non lo direbbe)\n"
             "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"

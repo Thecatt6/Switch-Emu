@@ -49,6 +49,10 @@ int wifi_monitor_tx(const uint8_t *frame, size_t length);
 void wifi_monitor_tx_close(void);
 int wifi_monitor_tx_active(void);
 
+/* Watches the monitor interface we transmit from, for `seconds`, and counts what we really put
+ * on the air. Requires wifi_monitor_tx_open(). Returns the number of our advertisements seen. */
+int wifi_sniff_own_adv(unsigned seconds);
+
 /* M3a: start an AP through the system's vendor hostapd (VERIFIED on scsc_wlbt: real beacons
  * visible from other devices). Config and log live in /data/local/tmp; the Wi-Fi framework
  * is disabled for the test and re-enabled afterwards. 0 = AP-ENABLED seen. */

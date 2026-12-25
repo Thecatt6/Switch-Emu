@@ -922,6 +922,50 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
     fflush(stdout);
 }
 
+static void sniff_report(void)
+{
+    printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
+           sManagements, sBeacons, sProbes, sAdvSeen);
+    if (sManagements == 0)
+        printf("sniff: nessun frame ricevuto: la cattura non funziona (canale non sintonizzato)\n");
+    else if (sAdvSeen == 0)
+        printf("sniff: la cattura funziona ma nessun advertisement e' passato: i frame non ci sono\n");
+    else
+        printf("sniff: gli advertisement sono in onda\n");
+}
+
+/* Sniffs our own transmissions from the monitor interface the TX path already holds: same
+ * process, same interface, so a single command answers "are our frames on the air?". */
+int wifi_sniff_own_adv(unsigned seconds)
+{
+    if (!monTx.open) return -ENODEV;
+    int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (packet < 0) return -errno;
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = monTx.ifindex;
+    if (bind(packet, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        close(packet);
+        return -errno;
+    }
+    struct timeval tv = {0, 200 * 1000};
+    setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    sAdvSeen = sBeacons = sProbes = sManagements = 0;
+    sAdvCrc = 0;
+    sAdvChannel = 0;
+    static uint8_t buffer[8192];
+    time_t started = time(NULL);
+    while (time(NULL) - started < (time_t) seconds) {
+        ssize_t got = read(packet, buffer, sizeof(buffer));
+        if (got > 0) sniff_frame(buffer, got);
+    }
+    close(packet);
+    sniff_report();
+    return sAdvSeen;
+}
+
 int wifi_sniff_adv(unsigned seconds, int channel)
 {
     int fd = nl_open();
@@ -1025,12 +1069,7 @@ int wifi_sniff_adv(unsigned seconds, int channel)
     close(packet);
     if (!borrowed) monitor_teardown(fd, family, &setup);
     close(fd);
-    printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
-           sManagements, sBeacons, sProbes, sAdvSeen);
-    if (sManagements == 0)
-        printf("sniff: nessun frame ricevuto: la cattura non funziona (il canale non e' sintonizzato)\n");
-    else if (sAdvSeen == 0)
-        printf("sniff: la cattura funziona ma nessun advertisement e' passato: i frame non ci sono\n");
+    sniff_report();
     return sAdvSeen;
 }
 
