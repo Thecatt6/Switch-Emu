@@ -62,7 +62,7 @@ jobs:
           EOF
           sed -e 's/@MAJ_VERSION@/3/g' -e 's/@MIN_VERSION@/11/g' -e 's/@MIC_VERSION@/0/g' \
             include/netlink/version.h.in > include/netlink/version.h
-          cp include/config.h out/include/libnl3/netlink/config-local.h
+          cp include/config.h out/include/libnl3/netlink/config.h
           C=aarch64-linux-android24-clang
           for f in $(find lib -name '*.c' ! -path 'lib/cli/*' ! -path 'lib/netfilter/*' ! -path 'lib/route/*'); do
             $C -O2 -D_GNU_SOURCE -Iinclude -Ilib -c "$f" \
@@ -82,7 +82,9 @@ jobs:
           curl -sL -o hostapd.tar.gz https://w1.fi/releases/hostapd-2.11.tar.gz
           tar xzf hostapd.tar.gz
           cd hostapd-2.11/hostapd
-          cp defconfig .config
+          # DRIVER_HOSTAP (schede prism legacy) confligge con bionic: fuori.
+          # Serve solo nl80211.
+          sed 's/^CONFIG_DRIVER_HOSTAP=y/#CONFIG_DRIVER_HOSTAP=y/' defconfig > .config
           cat >> .config <<EOF
           CONFIG_DRIVER_NL80211=y
           CONFIG_LIBNL32=y
