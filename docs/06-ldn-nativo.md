@@ -75,6 +75,7 @@ invariante bionic arm64: p_align>=64 E p_vaddr%64==0 — verificata da `.github/
 | associazione con hostapd VENDOR | (fantasma) — vendor è rotto, non usarlo MAI |
 | **esito di `CMD_FRAME`** | ⚠️ **inaffidabile**: nel sorgente del kernel (qcacld-3.0, `wlan_hdd_p2p.c`) `__wlan_hdd_mgmt_tx()` chiama `wlan_cfg80211_mgmt_tx()` e poi **restituisce sempre 0**, scartando lo status. Verificato sul campo: 146 frame "accettati", 0 in onda (cattura con `scan --follow`). La sola verifica valida è lo sniffer |
 | **via alternativa** | qcacld espone il comando `SENDACTIONFRAME` (`wlan_hdd_ioctl.c`), che costruisce lui l'action frame e aborta gli scan in corso: percorso pensato per l'invio immediato di frame action |
+| **monitor "one way"** | qcacld converte una netdev in monitor ma **rifiuta il ritorno** (`SET_INTERFACE` → `EOPNOTSUPP`/`EINVAL`, anche a interfaccia giù). Dopo una cattura `p2p0` resta monitor **fino al riavvio**, e un'interfaccia monitor non può trasmettere (`CMD_FRAME` → `ENETDOWN`). Conseguenza pratica: i test di trasmissione da `p2p0` vanno fatti **prima** di qualsiasi sniff, oppure dopo un riavvio |
 | **canale del monitor** | non si imposta con nl80211 (`EBUSY`/`EINVAL`); il vendor espone `/sys/class/net/<if>/monitor_mode_channel` (`"<canale> <mac_id>"` → `wlan_hdd_set_mon_chan()`) |
 | **monitor su p2p0 + AP attivo insieme** | ❌ il retype monitor uccide i beacon/la stazione dell'AP: **non coesistono su scsc_wlbt** |
 | injection da monitor (deauth AF_PACKET) | ❌ non arriva al client |

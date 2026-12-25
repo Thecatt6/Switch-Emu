@@ -879,6 +879,14 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
 
 static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
 {
+    if (setup->kind != MON_NEW_IFACE) {
+        /* qcacld accepts "make it a monitor" but refuses the way back (SET_INTERFACE answers
+         * EOPNOTSUPP/EINVAL even with the interface down), so the netdev stays a monitor for the
+         * rest of the boot: worth saying out loud, because a monitor interface cannot transmit */
+        printf("monitor: attenzione, %s resta in modalita' monitor fino al riavvio "
+               "(qcacld non la riporta indietro)\n", setup->name);
+        fflush(stdout);
+    }
     if (setup->kind == MON_NEW_IFACE) {
         nl_delete_monitor(fd, family, setup->ifindex);
     } else {
