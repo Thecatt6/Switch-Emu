@@ -2,6 +2,8 @@
 #include "wifi.h"
 
 static int iface_flags(const char *name, short set, short clear);
+static int nl_set_interface_type(int fd, int family, int ifindex, unsigned type);
+static int nl_get_interface_type(int fd, int family, int ifindex, int *type);
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -110,6 +112,61 @@ int wifi_iface_up(const char *name)
     int error = iface_flags(name, IFF_UP, 0);
     if (error) return error;
     return 0;
+}
+
+static const char *kNlTypes[] = {
+    "unknown", "adhoc", "station", "ap", "ap-vlan", "wds", "monitor", "mesh", "p2p-client",
+    "p2p-go", "p2p-device", "ocb", "nan",
+};
+
+const char *wifi_iface_type_name(int type)
+{
+    if (type < 0 || type >= (int) (sizeof(kNlTypes) / sizeof(kNlTypes[0]))) return "unknown";
+    return kNlTypes[type];
+}
+
+int wifi_iface_type(const char *name, int *type)
+{
+    if (!name || !type) return -EINVAL;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int ifindex = (int) if_nametoindex(name);
+    int error = ifindex ? nl_get_interface_type(fd, family, ifindex, type) : -ENODEV;
+    close(fd);
+    return error;
+}
+
+/* Force a netdev back to a usable type: the type can only be changed while the interface is
+ * down, and a p2p0 stuck in monitor mode answers ENETDOWN to every management frame. */
+int wifi_set_iface_type_name(const char *name, const char *typeName)
+{
+    if (!name || !typeName) return -EINVAL;
+    int type = -1;
+    for (int i = 1; i < (int) (sizeof(kNlTypes) / sizeof(kNlTypes[0])); ++i)
+        if (!strcmp(kNlTypes[i], typeName)) type = i;
+    if (type < 0) return -EINVAL;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int ifindex = (int) if_nametoindex(name);
+    if (!ifindex) {
+        close(fd);
+        return -ENODEV;
+    }
+    iface_flags(name, 0, IFF_UP);
+    int error = nl_set_interface_type(fd, family, ifindex, type);
+    close(fd);
+    if (error) return error;
+    return iface_flags(name, IFF_UP, 0);
 }
 
 int wifi_iface_mac(const char *name, uint8_t mac[6])
@@ -628,6 +685,55 @@ static int nl_set_interface_type(int fd, int family, int ifindex, unsigned type)
     return nl_command(fd, family, NL80211_CMD_SET_INTERFACE, attrs, offset);
 }
 
+/* NL80211_CMD_GET_INTERFACE: the only way to know whether a netdev is still a P2P device or was
+ * left in monitor mode by an earlier capture. */
+static int nl_get_interface_type(int fd, int family, int ifindex, int *type)
+{
+    uint8_t attrs[16];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t attrs[64];
+    } request;
+    memset(&request, 0, sizeof(request));
+    memcpy(request.attrs, attrs, offset);
+    request.nh.nlmsg_len = (unsigned) (NLMSG_LENGTH(sizeof(request.gh) + offset));
+    request.nh.nlmsg_type = family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST;
+    request.gh.cmd = NL80211_CMD_GET_INTERFACE;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        static char buffer[4096];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got < 0) return -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
+        if (nh->nlmsg_type == NLMSG_ERROR) {
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            return err->error ? (err->error < 0 ? err->error : -err->error) : -EIO;
+        }
+        int remaining = (int) (nh->nlmsg_len - NLMSG_LENGTH(sizeof(struct genlmsghdr)));
+        uint8_t *cursor = (uint8_t *) NLMSG_DATA(nh) + sizeof(struct genlmsghdr);
+        while (remaining >= (int) sizeof(struct nlattr)) {
+            const struct nlattr *attribute = (const struct nlattr *) cursor;
+            if (attribute->nla_len < sizeof(struct nlattr) || attribute->nla_len > remaining) break;
+            if (attribute->nla_type == NL80211_ATTR_IFTYPE && attribute->nla_len >= NLA_HDRLEN + 4) {
+                uint32_t value;
+                memcpy(&value, cursor + NLA_HDRLEN, 4);
+                *type = (int) value;
+                return 0;
+            }
+            int step = (int) NLA_ALIGN(attribute->nla_len);
+            cursor += step;
+            remaining -= step;
+        }
+    }
+    return -EIO;
+}
+
 static int nl_set_channel(int fd, int family, int ifindex, unsigned channel)
 {
     uint8_t attrs[64];
@@ -776,11 +882,15 @@ static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
     if (setup->kind == MON_NEW_IFACE) {
         nl_delete_monitor(fd, family, setup->ifindex);
     } else {
-        /* bring the interface up first: the vendor driver rejects a type change while down */
-        iface_flags(setup->name, IFF_UP, 0);
+        /* NL80211_CMD_SET_INTERFACE needs the interface down: an up one is answered with EINVAL,
+         * and a p2p0 left in monitor mode makes every later CMD_FRAME fail with ENETDOWN */
+        iface_flags(setup->name, 0, IFF_UP);
         int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
-        printf("monitor: %s riportata a station (%s)\n", setup->name,
-               error ? strerror(-error) : "ok");
+        int raised = iface_flags(setup->name, IFF_UP, 0);
+        printf("monitor: %s riportata al tipo %d (%s)%s\n", setup->name, setup->originalType,
+               error ? strerror(-error) : "ok",
+               (!error && raised) ? " — non e' ripartita: ./ldndroid iface " : "");
+        fflush(stdout);
     }
     if (setup->wlan0Downed) {
         iface_flags("wlan0", IFF_UP, 0);

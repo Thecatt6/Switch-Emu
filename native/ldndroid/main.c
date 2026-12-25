@@ -406,6 +406,23 @@ int main(int argc, char **argv)
         printf("%s", report);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "iface")) {
+        /* inspect or restore a netdev type: an interface left in monitor mode rejects every
+         * management frame with ENETDOWN, and only a retype while down fixes it */
+        int type = -1;
+        int error = wifi_iface_type(argv[2], &type);
+        printf("iface: %s tipo=%d (%s)%s\n", argv[2], type, wifi_iface_type_name(type),
+               error ? "" : "");
+        if (argc < 4) return error ? 1 : 0;
+        int changed = wifi_set_iface_type_name(argv[2], argv[3]);
+        if (changed) {
+            printf("iface: cambio a %s rifiutato (%s)\n", argv[3], strerror(-changed));
+            return 1;
+        }
+        error = wifi_iface_type(argv[2], &type);
+        printf("iface: %s ora tipo=%d (%s)\n", argv[2], type, wifi_iface_type_name(type));
+        return 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
         /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
          * answer for a given command? "drvcmd wlan0 GETBAND" is the cheapest sanity check. */

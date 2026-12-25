@@ -72,6 +72,9 @@ int wifi_drv_command_ex(const char *iface, const char *command, size_t length, c
 void wifi_set_tx_iface(const char *name);
 int wifi_iface_up(const char *name);
 int wifi_iface_mac(const char *name, uint8_t mac[6]);
+int wifi_iface_type(const char *name, int *type);
+int wifi_set_iface_type_name(const char *name, const char *typeName);
+const char *wifi_iface_type_name(int type);
 const char *wifi_tx_iface(void);
 int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, int channel,
                             const uint8_t bssid[6]);
