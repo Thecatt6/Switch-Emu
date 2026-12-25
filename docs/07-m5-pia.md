@@ -96,6 +96,9 @@ Con `./ldndroid host` (o `LDN_BRIDGE_START` dall'app) il ponte Pia parte da solo
   `room drop` cresce e la stanza continua;
 - `./ldndroid host --no-pia` spegne il ponte e lascia il percorso grezzo (kind 4/5), utile
   per confrontare;
+- la riga `PIA primo payload dalla console (N B): …` compare **appena** arriva il primo
+  messaggio di gioco: è la prova che la console parla Pia e che la chiave è giusta;
+- in `host` il ponte riporta da solo la riga di stato ogni 10 s, senza bisogno dell'app;
 - `LDN_PIA_STATUS` dall'app restituisce `LDN_PIA_STATS rx=… dec-fail=… dup=… p10=…
   | tx=… retry=… drop=… | toRoom=… toWire=…`: è lì che si legge se la console sta
   davvero parlando Pia (atteso: `dec-fail` fermo a 0 e `p10` che sale).
