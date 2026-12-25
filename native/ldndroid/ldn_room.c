@@ -236,6 +236,7 @@ static int launch_hostapd(void)
         emit("LDN_ROOM_ERROR NO_HOSTAPD");
         return -ENOENT;
     }
+    unlink(HOSTAPD_LOG); /* no stale content: the new run starts from a clean file */
     pid_t pid = fork();
     if (pid == 0) {
         int log = open(HOSTAPD_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -250,25 +251,41 @@ static int launch_hostapd(void)
     }
     if (pid < 0) return -errno;
     room.hostapdPid = pid;
-    FILE *old = fopen(HOSTAPD_LOG, "r");
-    long before = 0;
-    if (old) {
-        fseek(old, 0, SEEK_END);
-        before = ftell(old);
-        fclose(old);
-    }
     for (int i = 0; i < 150; ++i) {
         usleep(100 * 1000);
-        if (kill(pid, 0) != 0) return -EIO; /* died early; the log tells why */
+        if (kill(pid, 0) != 0) {
+            emit("LDN_ROOM_ERROR HOSTAPD died early — ultime righe di %s:", HOSTAPD_LOG);
+            FILE *f = fopen(HOSTAPD_LOG, "r");
+            if (f) {
+                char line[512];
+                unsigned shown = 0;
+                while (fgets(line, sizeof(line), f) && shown < 12) {
+                    emit("hp: %s", line);
+                    ++shown;
+                }
+                fclose(f);
+            }
+            return -EIO;
+        }
         FILE *f = fopen(HOSTAPD_LOG, "r");
         if (!f) continue;
-        fseek(f, before, SEEK_SET);
         char line[512];
         while (fgets(line, sizeof(line), f))
             if (strstr(line, "AP-ENABLED")) {
                 fclose(f);
                 return 0;
             }
+        fclose(f);
+    }
+    emit("LDN_ROOM_ERROR HOSTAPD timeout — ultime righe di %s:", HOSTAPD_LOG);
+    FILE *f = fopen(HOSTAPD_LOG, "r");
+    if (f) {
+        char line[512];
+        unsigned shown = 0;
+        while (fgets(line, sizeof(line), f) && shown < 12) {
+            emit("hp: %s", line);
+            ++shown;
+        }
         fclose(f);
     }
     return -ETIMEDOUT;
