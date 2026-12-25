@@ -195,6 +195,13 @@ static void reencode(void)
     static uint8_t work[1536];
     int n = ldn_advert_encode(&room.net, nonce4, room.adv, sizeof(room.adv), work, sizeof(work));
     room.advLen = n > 0 ? (size_t)n : 0;
+    /* switchbrew 23.5.0: ldn's SendActionFrame accepts 0x1..0x500 bytes; the driver adds
+     * our 24-byte 802.11 header, so the room must stay under that or it is dropped */
+    if (room.advLen && 24 + room.advLen > 0x500) {
+        emit("LDN_ROOM_ERROR ADV_TOO_LONG %zu bytes (max %d) — ridurre app_data",
+             room.advLen, 0x500 - 24);
+        room.advLen = 0;
+    }
 }
 
 /* ---------------- hostapd ---------------- */
@@ -837,7 +844,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         run_cmd("svc wifi enable");
         return -EIO;
     }
-    emit("LDN_ROOM started");
+    emit("LDN_ROOM started adv=%zu bytes", room.advLen);
     return 0;
 }
 
