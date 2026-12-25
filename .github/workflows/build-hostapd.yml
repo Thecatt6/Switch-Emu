@@ -140,6 +140,31 @@ jobs:
           file hostapd
           ls -la hostapd
 
+      - name: Diagnostica TLS (sempre — chi possiede .tdata/.tbss?)
+        if: always()
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          {
+            echo "LIBNL_MODE=${LIBNL_MODE:-n/a} (run ${{ github.run_id }})"
+            echo "--- oggetti con sezioni TLS ---"
+            for o in $(find . -name '*.o' | sort); do
+              if llvm-readelf -S "$o" 2>/dev/null | grep -qE '\.tdata|\.tbss'; then
+                echo "TLS-OWNER: $o"
+                llvm-readelf -S "$o" 2>/dev/null | grep -E '\.tdata|\.tbss'
+              fi
+            done
+            echo "(fine lista oggetti)"
+            echo "--- PT_TLS del binario ---"
+            llvm-readelf -l hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -B1 -A2 "TLS" || echo "(nessun PT_TLS)"
+            echo "--- simboli emutls nel binario ---"
+            llvm-nm hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -c emutls || true
+          } > tls-diag.md
+          git config user.name "ci-diag"
+          git config user.email "ci-diag@noreply.github.com"
+          git add -f tls-diag.md
+          git commit -m "tls-diag (run ${{ github.run_id }})" || true
+          git push || true
+
       - uses: actions/upload-artifact@v4
         if: success()
         with:
