@@ -67,6 +67,10 @@ int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq);
  * `body` is the action frame payload (category 127 + OUI ...), without any 802.11 header. */
 int wifi_drv_command(const char *iface, const char *command, size_t length, char *reply,
                      size_t replySize, int *usedLen);
+int wifi_drv_command_ex(const char *iface, const char *command, size_t length, char *reply,
+                        size_t replySize, int *usedLen, int cmdNumber);
+void wifi_set_tx_iface(const char *name);
+const char *wifi_tx_iface(void);
 int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, int channel,
                             const uint8_t bssid[6]);
 /* Which attribute set the driver accepted for CMD_FRAME (-1 until one works). */

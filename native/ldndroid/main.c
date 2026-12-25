@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -147,6 +148,12 @@ static int host_standalone(int argc, char **argv)
         else if (!strcmp(argv[i], "--dump-adv")) dumpAdv = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--adv-probe")) advProbe = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--adv-selfcheck")) advSelfcheck = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--adv-iface") && i + 1 < argc) {
+            /* which netdev carries the action frame: wlan0 (the SAP) or a device like p2p0.
+             * The driver's mgmt_tx is in the P2P module, so the interface may matter. */
+            wifi_set_tx_iface(argv[++i]);
+            fprintf(stderr, "ldndroid host: advertisement inviato da %s\n", wifi_tx_iface());
+        }
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--commid") && i + 1 < argc) commId = strtoull(argv[++i], NULL, 16);
     }
@@ -392,7 +399,9 @@ int main(int argc, char **argv)
         const char *iface = argv[2];
         size_t length = 0;
         static char command[4096];
+        int sweep = 0;
         for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "--sweep")) { sweep = 1; continue; }
             size_t n = strlen(argv[i]);
             if (length + n + 2 >= sizeof(command)) break;
             if (length) command[length++] = ' ';
@@ -401,7 +410,22 @@ int main(int argc, char **argv)
         }
         static char reply[4096];
         int used = 0;
-        int error = wifi_drv_command(iface, command, length, reply, sizeof(reply), &used);
+        int error;
+        if (sweep) {
+            /* every number the kernel routes to ndo_do_ioctl: if all of them answer -95 the
+             * netdev has no ndo_do_ioctl at all and no command could ever get through */
+            for (int offset = 0; offset <= 15; ++offset) {
+                char probe[4096];
+                int probeUsed = 0;
+                int result = wifi_drv_command_ex(iface, command, length, probe, sizeof(probe),
+                                                 &probeUsed, SIOCDEVPRIVATE + offset);
+                printf("drvcmd: 0x%04x rc=%d%s used=%d\n", SIOCDEVPRIVATE + offset, result,
+                       result < 0 ? strerror(-result) : "", probeUsed);
+                if (!result && probe[0]) printf("drvcmd:   reply=%s\n", probe);
+            }
+            return 0;
+        }
+        error = wifi_drv_command(iface, command, length, reply, sizeof(reply), &used);
         printf("drvcmd: iface=%s len=%zu rc=%d", iface, length, error);
         if (error < 0) printf(" (%s)", strerror(-error));
         printf(" used=%d\n", used);

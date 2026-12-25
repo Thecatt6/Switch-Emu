@@ -91,9 +91,20 @@ static int nl_resolve(int fd)
     return -ENOENT;
 }
 
+static const char *sTxIface = "wlan0"; /* which netdev carries CMD_FRAME (wlan_ifindex) */
+
+void wifi_set_tx_iface(const char *name)
+{
+    if (name && *name) sTxIface = name;
+}
+
+const char *wifi_tx_iface(void) { return sTxIface; }
+
 static int wlan_ifindex(void)
 {
-    FILE *file = fopen("/sys/class/net/wlan0/ifindex", "r");
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/ifindex", sTxIface);
+    FILE *file = fopen(path, "r");
     if (!file) return 0;
     int index = 0;
     if (fscanf(file, "%d", &index) != 1) index = 0;
@@ -287,8 +298,18 @@ int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, 
 /* Raw access to qcacld's Android "DRIVER" command table, for diagnostics: send any command string
  * ("GETBAND", "SENDACTIONFRAME ...", ...) and report what the driver answers. It exists so that a
  * failure can be attributed to the transport (ioctl refused) instead of to the command itself. */
+int wifi_drv_command_ex(const char *iface, const char *command, size_t length, char *reply,
+                        size_t replySize, int *usedLen, int cmdNumber);
+
 int wifi_drv_command(const char *iface, const char *command, size_t length, char *reply,
                      size_t replySize, int *usedLen)
+{
+    return wifi_drv_command_ex(iface, command, length, reply, replySize, usedLen,
+                               SIOCDEVPRIVATE + 1);
+}
+
+int wifi_drv_command_ex(const char *iface, const char *command, size_t length, char *reply,
+                        size_t replySize, int *usedLen, int cmdNumber)
 {
     if (!iface || !command || !length) return -EINVAL;
     size_t size = length > 4096 ? 4096 : length;
@@ -309,7 +330,7 @@ int wifi_drv_command(const char *iface, const char *command, size_t length, char
     memset(&request, 0, sizeof(request));
     strncpy(request.ifr_name, iface, IFNAMSIZ - 1);
     request.ifr_data = (void *) &priv;
-    int error = ioctl(fd, SIOCDEVPRIVATE + 1, &request);
+    int error = ioctl(fd, cmdNumber, &request);
     if (error < 0) error = -errno;
     close(fd);
     if (usedLen) *usedLen = priv.used_len;
