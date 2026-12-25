@@ -1,0 +1,900 @@
+/* ldndroid: radio scan engine (M2). MPL-2.0 original code. */
+#include "wifi.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <linux/nl80211.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+/* The LDN room SSID the Switch's local wireless host puts in its beacons. */
+static const char kRoomSsid[] = "Nintendo";
+
+static unsigned attr_type(const struct nlattr *a) { return (unsigned) (a->nla_type & NLA_TYPE_MASK); }
+
+static const struct nlattr *attr_inner(const struct nlattr *a, int *rem)
+{
+    *rem = (int) (a->nla_len - NLA_HDRLEN);
+    return (const struct nlattr *) ((const char *) a + NLA_HDRLEN);
+}
+
+static const struct nlattr *attr_next(const struct nlattr *a, int *rem)
+{
+    *rem -= NLA_ALIGN(a->nla_len);
+    return (const struct nlattr *) ((const char *) a + NLA_ALIGN(a->nla_len));
+}
+
+static int attr_ok(const struct nlattr *a, int rem)
+{
+    return rem >= (int) sizeof(*a) && a->nla_len >= sizeof(*a) && a->nla_len <= rem;
+}
+
+static const void *attr_payload(const struct nlattr *a) { return (const char *) a + NLA_HDRLEN; }
+
+static int nl_open(void)
+{
+    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
+    if (fd < 0) return -errno;
+    struct timeval tv = {4, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+static int nl_resolve(int fd)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        struct nlattr attr;
+        char name[8];
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh) + NLA_ALIGN(sizeof(request.attr) + 8));
+    request.nh.nlmsg_type = GENL_ID_CTRL;
+    request.nh.nlmsg_flags = NLM_F_REQUEST;
+    request.gh.cmd = CTRL_CMD_GETFAMILY;
+    request.gh.version = 2;
+    request.attr.nla_type = CTRL_ATTR_FAMILY_NAME;
+    request.attr.nla_len = NLA_HDRLEN + 8;
+    memcpy((char *) &request.attr + NLA_HDRLEN, "nl80211", 8);
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[4096];
+    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+    if (got < 0) return -errno;
+    struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+    if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
+    if (nh->nlmsg_type == NLMSG_ERROR) {
+        const struct nlmsgerr *err = NLMSG_DATA(nh);
+        return err->error ? -err->error : -ENOENT;
+    }
+    int rem;
+    for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN +
+                                                           NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+         attr_ok(a, (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr)));
+         a = attr_next(a, &rem)) {
+        if (attr_type(a) == CTRL_ATTR_FAMILY_ID) {
+            unsigned short id;
+            memcpy(&id, attr_payload(a), sizeof(id));
+            return id;
+        }
+    }
+    return -ENOENT;
+}
+
+static int wlan_ifindex(void)
+{
+    FILE *file = fopen("/sys/class/net/wlan0/ifindex", "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
+static int nl_command(int fd, int family, int cmd, uint8_t *extra, size_t extraLength)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t attrs[1500];
+    } request;
+    memset(&request, 0, sizeof(request));
+    if (extraLength > sizeof(request.attrs)) return -EINVAL;
+    if (extraLength) memcpy(request.attrs, extra, extraLength);
+    request.nh.nlmsg_len = (unsigned) (NLMSG_LENGTH(sizeof(request.gh) + extraLength));
+    request.nh.nlmsg_type = family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = cmd;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    /* the ACK may follow other messages (multicast events) — look for NLMSG_ERROR */
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        static char buffer[4096];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got < 0) return -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
+        if (nh->nlmsg_type == NLMSG_ERROR) {
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            int code = err->error;
+            if (!code) return 0;
+            return code < 0 ? code : -code; /* already negative from the kernel; keep it so */
+        }
+    }
+    return 0;
+}
+
+static void put_attr_u32(uint8_t *out, size_t *offset, int type, uint32_t value)
+{
+    struct nlattr header = {(unsigned short) (NLA_HDRLEN + 4), (unsigned short) type};
+    memcpy(out + *offset, &header, sizeof(header));
+    memcpy(out + *offset + NLA_HDRLEN, &value, 4);
+    *offset += NLA_ALIGN(header.nla_len);
+}
+
+/* NLA_FLAG: header only, no payload (a 4-byte payload is rejected by nla_validate). */
+static void put_attr_flag(uint8_t *out, size_t *offset, int type)
+{
+    struct nlattr header = {(unsigned short) NLA_HDRLEN, (unsigned short) type};
+    memcpy(out + *offset, &header, sizeof(header));
+    *offset += NLA_ALIGN(header.nla_len);
+}
+
+static void put_attr_buf(uint8_t *out, size_t *offset, int type, const void *data, size_t len)
+{
+    struct nlattr header = {(unsigned short) (NLA_HDRLEN + len), (unsigned short) type};
+    memcpy(out + *offset, &header, sizeof(header));
+    memcpy(out + *offset + NLA_HDRLEN, data, len);
+    *offset += NLA_ALIGN(header.nla_len);
+}
+
+/* CMD_FRAME: transmit a raw management frame (the room's advertisement).
+ *
+ * mac80211's ieee80211_mgmt_tx_need_offchan() refuses an action frame on an AP
+ * interface unless it carries PUBLIC/SELF_PROTECTED/SPECTRUM_MGMT — ours is
+ * VENDOR_SPECIFIC (127) — and, when the BSS is not active yet, it returns -EINVAL
+ * unless a channel is given. Fullmac drivers (this phone's scsc_wlbt) have their own
+ * requirements on top. So: try a small ladder of attribute sets and remember the one
+ * the driver accepted, instead of failing the same way for the room's whole life. */
+/* How to get a broadcast vendor-specific action frame out of this driver's AP interface:
+ * attribute sets tried in order, best guess first. FRAME_NO_STA only exists on very new
+ * kernels (368); if the kernel does not know it, that variant is rejected with -EINVAL and
+ * the next one is tried. */
+typedef struct {
+    unsigned freq : 1;
+    unsigned noAck : 1;
+    unsigned offchan : 1;
+    unsigned noSta : 1;
+    const char *name;
+} frame_variant;
+
+#define NL80211_ATTR_FRAME_NO_STA_VALUE 368
+
+static const frame_variant kVariants[] = {
+    {1, 1, 0, 0, "freq+dontwaitack"},
+    {1, 1, 1, 0, "freq+dontwaitack+offchan"},
+    {1, 0, 1, 0, "freq+offchan"},
+    {1, 0, 0, 0, "freq"},
+    {0, 1, 0, 0, "dontwaitack"},
+    {1, 1, 0, 1, "freq+dontwaitack+nosta"},
+    {0, 1, 0, 1, "dontwaitack+nosta"},
+    {0, 0, 0, 0, "plain"},
+};
+#define VARIANT_COUNT ((int) (sizeof(kVariants) / sizeof(kVariants[0])))
+
+static int chosenVariant = -1;
+static int reportedVariant = -1;
+
+int wifi_send_frame_path(void) { return chosenVariant; }
+
+const char *wifi_send_frame_path_name(void)
+{
+    return chosenVariant >= 0 ? kVariants[chosenVariant].name : "unresolved";
+}
+
+static int send_frame_variant(int fd, int family, int ifindex, const uint8_t *frame, size_t len,
+                              unsigned freq, const frame_variant *variant)
+{
+    uint8_t attrs[1400];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (variant->freq && freq) put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, freq);
+    if (variant->noAck) put_attr_flag(attrs, &offset, NL80211_ATTR_DONT_WAIT_FOR_ACK);
+    if (variant->offchan) put_attr_flag(attrs, &offset, NL80211_ATTR_OFFCHANNEL_TX_OK);
+    if (variant->noSta) put_attr_flag(attrs, &offset, NL80211_ATTR_FRAME_NO_STA_VALUE);
+    put_attr_buf(attrs, &offset, NL80211_ATTR_FRAME, frame, len);
+    return nl_command(fd, family, NL80211_CMD_FRAME, attrs, offset);
+}
+
+int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)
+{
+    if (len > 1200) return -EINVAL;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int ifindex = wlan_ifindex();
+    if (!ifindex) {
+        close(fd);
+        return -ENODEV;
+    }
+    int error = -EINVAL;
+    if (chosenVariant >= 0) {
+        error = send_frame_variant(fd, family, ifindex, frame, len, freq,
+                                   &kVariants[chosenVariant]);
+        if (!error) {
+            close(fd);
+            return 0;
+        }
+    }
+    for (int i = 0; i < VARIANT_COUNT; ++i) {
+        if (i == chosenVariant) continue;
+        error = send_frame_variant(fd, family, ifindex, frame, len, freq, &kVariants[i]);
+        if (!error) {
+            chosenVariant = i;
+            close(fd);
+            return 0;
+        }
+        if (reportedVariant < 0) {
+            /* one line per variant, once: the operator sees exactly what the driver said */
+            printf("LDN_FRAME variant %s -> %d (%s)\n", kVariants[i].name, error,
+                   strerror(-error));
+            fflush(stdout);
+        }
+    }
+    reportedVariant = 0; /* everything reported once: stop repeating */
+    close(fd);
+    return error;
+}
+
+/* A scan trigger: ifindex + one empty SSID (broadcast probe) — the shape `iw dev wlan0 scan`
+ * uses. Without SCAN_FREQS the kernel scans every channel of every band. */
+static int nl_trigger_scan(int fd, int family)
+{
+    int ifindex = wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    uint8_t attrs[64];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    struct nlattr ssidsHeader = {(unsigned short) NLA_HDRLEN,
+                                 (unsigned short) (NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED)};
+    memcpy(attrs + offset, &ssidsHeader, sizeof(ssidsHeader));
+    size_t ssidsAt = offset;
+    offset += NLA_HDRLEN;
+    struct nlattr emptySsid = {(unsigned short) NLA_HDRLEN, 0}; /* empty SSID = broadcast probe */
+    memcpy(attrs + offset, &emptySsid, sizeof(emptySsid));
+    offset += NLA_HDRLEN;
+    ssidsHeader.nla_len = (unsigned short) (offset - ssidsAt);
+    memcpy(attrs + ssidsAt, &ssidsHeader, sizeof(ssidsHeader));
+    return nl_command(fd, family, NL80211_CMD_TRIGGER_SCAN, attrs, offset);
+}
+
+static int sRooms, sNetworks;
+static struct WifiRoom *sOut;
+static int sMax;
+
+static void add_room(const uint8_t *bssid, unsigned freq, const char *ssid, const uint8_t *ies,
+                     size_t iesLength)
+{
+    if (sRooms >= sMax) return;
+    struct WifiRoom *room = &sOut[sRooms];
+    memset(room, 0, sizeof(*room));
+    memcpy(room->bssid, bssid, 6);
+    room->channel = (int) ((freq - 2412) / 5 + 1);
+    snprintf(room->ssid, sizeof(room->ssid), "%s", ssid);
+    static const char hex[] = "0123456789abcdef";
+    size_t kept = iesLength < sizeof(room->iesHex) / 2 ? iesLength : sizeof(room->iesHex) / 2;
+    for (size_t i = 0; i < kept; ++i) {
+        room->iesHex[2 * i] = hex[ies[i] >> 4];
+        room->iesHex[2 * i + 1] = hex[ies[i] & 15];
+    }
+    room->iesHex[2 * kept] = 0;
+    ++sRooms;
+}
+
+static void parse_bss(const struct nlmsghdr *nh)
+{
+    int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+    for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN +
+                                                           NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+         attr_ok(a, length); a = attr_next(a, &length)) {
+        if (attr_type(a) != NL80211_ATTR_BSS) continue;
+        unsigned freq = 0;
+        const uint8_t *bssid = NULL, *ies = NULL;
+        size_t iesLength = 0;
+        int bssRem;
+        for (const struct nlattr *b = attr_inner(a, &bssRem); attr_ok(b, bssRem);
+             b = attr_next(b, &bssRem)) {
+            switch (attr_type(b)) {
+            case NL80211_BSS_FREQUENCY:
+                if (b->nla_len >= NLA_HDRLEN + 4) memcpy(&freq, attr_payload(b), 4);
+                break;
+            case NL80211_BSS_BSSID:
+                if (b->nla_len >= NLA_HDRLEN + 6) bssid = attr_payload(b);
+                break;
+            case NL80211_BSS_INFORMATION_ELEMENTS:
+                ies = attr_payload(b);
+                iesLength = (size_t) (b->nla_len - NLA_HDRLEN);
+                break;
+            default:
+                break;
+            }
+        }
+        if (!freq || !ies || iesLength < 2) continue;
+        ++sNetworks;
+        char ssid[33] = "";
+        int ssidLength = 0;
+        if (ies[0] == 0 && ies[1] <= 32 && ies[1] > 0) {
+            ssidLength = ies[1] < 32 ? ies[1] : 32;
+            memcpy(ssid, ies + 2, ssidLength);
+            ssid[ssidLength] = 0;
+        }
+        if (strcmp(ssid, kRoomSsid)) continue;
+        /* The IEs after the SSID carry the room's LDN advertisement (vendor IEs). */
+        const uint8_t *tail = ies + 2 + ies[1];
+        size_t tailLength = iesLength - 2 - (iesLength > 1 ? ies[1] : 0);
+        if (!bssid) continue;
+        add_room(bssid, freq, ssid, tail, tailLength);
+        printf("LDN beacon: %02x%02x%02x%02x%02x%02x ch=%u ssid=%s tail=%zu B\n",
+               bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5],
+               (freq - 2412) / 5 + 1, ssid, tailLength);
+    }
+}
+
+static int nl_dump_scan_results(int fd, int family)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        char attrs[64];
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh));
+    request.nh.nlmsg_type = family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.gh.cmd = NL80211_CMD_GET_SCAN;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[131072];
+    for (;;) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got < 0) return -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        for (; NLMSG_OK(nh, (unsigned) got); nh = NLMSG_NEXT(nh, got)) {
+            if (nh->nlmsg_type == NLMSG_DONE) return 0;
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                return err->error ? -err->error : 0;
+            }
+            parse_bss(nh);
+        }
+        if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return 0;
+    }
+}
+
+/* ---------------- M2b: dedicated monitor interface + raw beacon capture ---------------- */
+
+#include <net/if.h>
+#include <netpacket/packet.h>
+#include <net/ethernet.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#include <time.h>
+
+static unsigned sMonChannel;
+
+static int phy_index(void)
+{
+    FILE *file = fopen("/sys/class/ieee80211/phy0/index", "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
+static int iface_flags(const char *name, short set, short clear)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -errno;
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", name);
+    if (ioctl(fd, SIOCGIFFLAGS, &request) < 0) {
+        int error = -errno;
+        close(fd);
+        return error;
+    }
+    request.ifr_flags |= set;
+    request.ifr_flags &= (short) ~clear;
+    int result = ioctl(fd, SIOCSIFFLAGS, &request);
+    int error = result < 0 ? -errno : 0;
+    close(fd);
+    return error;
+}
+
+static int sysfs_ifindex(const char *name)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/ifindex", name);
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    int index = 0;
+    if (fscanf(file, "%d", &index) != 1) index = 0;
+    fclose(file);
+    return index;
+}
+
+static int nl_create_monitor(int fd, int family, const char *name)
+{
+    int phy = phy_index();
+    uint8_t attrs[128];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY, (uint32_t) phy);
+    struct nlattr nameHeader = {(unsigned short) (NLA_HDRLEN + strlen(name) + 1),
+                                (unsigned short) NL80211_ATTR_IFNAME};
+    memcpy(attrs + offset, &nameHeader, sizeof(nameHeader));
+    offset += NLA_HDRLEN;
+    strcpy((char *) attrs + offset, name);
+    offset += NLA_ALIGN(nameHeader.nla_len);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_MONITOR);
+    return nl_command(fd, family, NL80211_CMD_NEW_INTERFACE, attrs, offset);
+}
+
+static void nl_delete_monitor(int fd, int family, int ifindex)
+{
+    if (!ifindex) return;
+    uint8_t attrs[16];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    nl_command(fd, family, NL80211_CMD_DEL_INTERFACE, attrs, offset);
+}
+
+static int nl_set_interface_type(int fd, int family, int ifindex, unsigned type)
+{
+    uint8_t attrs[16];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFTYPE, type);
+    return nl_command(fd, family, NL80211_CMD_SET_INTERFACE, attrs, offset);
+}
+
+static int nl_set_channel(int fd, int family, int ifindex, unsigned channel)
+{
+    uint8_t attrs[64];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, 2412 + (channel - 1) * 5);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_CHANNEL_TYPE, NL80211_CHAN_NO_HT);
+    return nl_command(fd, family, NL80211_CMD_SET_CHANNEL, attrs, offset);
+}
+
+/* Set the room collectors from a capture context. */
+static struct WifiRoom *mOut;
+static int mMax, mRooms, mBeaconsAny;
+
+static void note_room(const uint8_t *bssid, unsigned channel, const uint8_t *ies, size_t iesLength)
+{
+    if (mRooms >= mMax) return;
+    struct WifiRoom *room = &mOut[mRooms];
+    memset(room, 0, sizeof(*room));
+    memcpy(room->bssid, bssid, 6);
+    room->channel = (int) channel;
+    snprintf(room->ssid, sizeof(room->ssid), "%s", kRoomSsid);
+    static const char hex[] = "0123456789abcdef";
+    size_t kept = iesLength < sizeof(room->iesHex) / 2 ? iesLength : sizeof(room->iesHex) / 2;
+    for (size_t i = 0; i < kept; ++i) {
+        room->iesHex[2 * i] = hex[ies[i] >> 4];
+        room->iesHex[2 * i + 1] = hex[ies[i] & 15];
+    }
+    room->iesHex[2 * kept] = 0;
+    ++mRooms;
+}
+
+/* One captured frame: radiotap + 802.11 management. Beacons (subtype 8) carry the IEs. */
+static void capture_frame(const uint8_t *frame, ssize_t length)
+{
+    if (length < 36) return;
+    unsigned radiotapLength = frame[2] | frame[3] << 8;
+    if (radiotapLength < 8 || radiotapLength > (unsigned) length) {
+        /* some drivers deliver raw 802.11 without a radiotap header */
+        radiotapLength = 0;
+    } else if (frame[radiotapLength] != 0x80 && frame[radiotapLength] != 0x50) {
+        /* radiotap length sane but no beacon/probe-resp there: try without radiotap */
+        if (frame[0] == 0x80 || frame[0] == 0x50) radiotapLength = 0;
+    }
+    const uint8_t *dot11 = frame + radiotapLength;
+    if (length - radiotapLength < 36) return;
+    unsigned version = dot11[0] & 3, type = (dot11[0] >> 2) & 3, subtype = (dot11[0] >> 4) & 15;
+    if (version != 0 || type != 0) return; /* management frames only */
+    if (subtype != 8 && subtype != 5) return; /* beacon or probe response */
+    const uint8_t *bssid = dot11 + 10; /* addr3 = transmitter for beacons */
+    const uint8_t *ies = dot11 + 24 + 12; /* fixed parameters after the 24-byte header */
+    ssize_t iesLength = length - radiotapLength - 36;
+    if (iesLength < 2) return;
+    ++mBeaconsAny;
+    char ssid[33] = "";
+    size_t ssidEnd = 0;
+    int isRoom = 0;
+    for (ssize_t offset = 0; offset + 2 <= iesLength; ) {
+        unsigned tag = ies[offset], tagLength = ies[offset + 1];
+        if (offset + 2 + tagLength > iesLength) break;
+        if (tag == 0) {
+            size_t n = tagLength < 32 ? tagLength : 32;
+            memcpy(ssid, ies + offset + 2, n);
+            ssid[n] = 0;
+            ssidEnd = (size_t) (offset + 2 + tagLength);
+            isRoom = !strcmp(ssid, kRoomSsid);
+        }
+        offset += 2 + tagLength;
+    }
+    if (isRoom && ssidEnd) {
+        printf("monitor: beacon LDN da %02x%02x%02x%02x%02x%02x \"%s\" IEs %zu B\n",
+               bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], ssid,
+               (size_t) iesLength - ssidEnd);
+        note_room(bssid, sMonChannel, ies + ssidEnd, (size_t) iesLength - ssidEnd);
+    }
+}
+
+static unsigned sMonChannel;
+
+/* How the monitor interface is obtained. scsc_wlbt refuses NEW_INTERFACE monitor (EOPNOTSUPP
+ * on the field device), so the ladder falls back to retyping an existing interface of the same
+ * phy — p2p0 first (it is idle, the phone's Wi-Fi stays up), wlan0 as last resort. */
+enum { MON_NEW_IFACE, MON_RETYPE_P2P0, MON_RETYPE_WLAN0 };
+
+struct MonitorSetup {
+    int kind;
+    int ifindex;
+    char name[16];
+    unsigned originalType; /* what to restore with SET_INTERFACE (0 = delete instead) */
+    int wifiDisabled;      /* we ran "svc wifi disable" for the channel control */
+    int wlan0Downed;       /* we brought wlan0 down with SIOCSIFFLAGS */
+};
+
+static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
+{
+    memset(setup, 0, sizeof(*setup));
+    int error = nl_create_monitor(fd, family, "monldn0");
+    if (!error) {
+        setup->kind = MON_NEW_IFACE;
+        setup->ifindex = sysfs_ifindex("monldn0");
+        snprintf(setup->name, sizeof(setup->name), "monldn0");
+        if (!setup->ifindex) return -EIO;
+        return 0;
+    }
+    printf("monitor: interfaccia nuova rifiutata (%s) — provo a cambiare tipo a p2p0/wlan0\n",
+           strerror(-error));
+    static const struct {
+        const char *name;
+        int kind;
+    } retype[] = {
+        {"p2p0", MON_RETYPE_P2P0},
+        {"wlan0", MON_RETYPE_WLAN0},
+    };
+    for (unsigned i = 0; i < sizeof(retype) / sizeof(retype[0]); ++i) {
+        int ifindex = sysfs_ifindex(retype[i].name);
+        if (!ifindex) continue;
+        /* a type change usually requires the interface down */
+        iface_flags(retype[i].name, 0, IFF_UP);
+        if ((error = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_MONITOR))) {
+            printf("monitor: %s -> MONITOR rifiutato (%s)\n", retype[i].name, strerror(-error));
+            continue;
+        }
+        setup->kind = retype[i].kind;
+        setup->ifindex = ifindex;
+        snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
+        setup->originalType = NL80211_IFTYPE_STATION; /* what these were before the change */
+        printf("monitor: %s è ora in modalità monitor\n", setup->name);
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
+{
+    if (setup->kind == MON_NEW_IFACE) {
+        nl_delete_monitor(fd, family, setup->ifindex);
+    } else {
+        /* bring the interface up first: the vendor driver rejects a type change while down */
+        iface_flags(setup->name, IFF_UP, 0);
+        int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
+        printf("monitor: %s riportata a station (%s)\n", setup->name,
+               error ? strerror(-error) : "ok");
+    }
+    if (setup->wlan0Downed) {
+        iface_flags("wlan0", IFF_UP, 0);
+    }
+    /* always end with the framework enabled: it rebuilds every role (and re-creates p2p0 with
+     * the right type even if our SET_INTERFACE restore was refused) and reconnects the phone */
+    if (setup->wifiDisabled) {
+        system("svc wifi enable");
+        printf("monitor: Wi-Fi riattivato (la connessione torna in pochi secondi)\n");
+        setup->wifiDisabled = 0;
+    }
+}
+
+/* The channel control needs an idle radio: EBUSY on SET_CHANNEL means another interface of the
+ * phy owns the channel. Ladder: leave wlan0 alone; down it; only if still busy, disable the
+ * Wi-Fi framework entirely. The capture is ~12 s; everything is restored afterwards. */
+static int monitor_prepare_channels(int fd, int family, struct MonitorSetup *setup)
+{
+    int error = nl_set_channel(fd, family, setup->ifindex, 1);
+    if (!error) return 0;
+    printf("monitor: canale rifiutato (%s) — la radio è occupata da wlan0; la stacco per i ~12 s di cattura\n",
+           strerror(-error));
+    if ((setup->wlan0Downed = iface_flags("wlan0", 0, IFF_UP) == 0) != 0) {
+        printf("monitor: wlan0 giù; riprovo il canale…\n");
+        error = nl_set_channel(fd, family, setup->ifindex, 1);
+        if (!error) return 0;
+    }
+    printf("monitor: ancora occupato — disattivo il Wi-Fi (svc wifi disable)…\n");
+    system("svc wifi disable");
+    setup->wifiDisabled = 1;
+    for (int second = 0; second < 6; ++second) {
+        sleep(1);
+        FILE *file = fopen("/sys/class/net/wlan0/operstate", "r");
+        if (!file) break; /* the interface is gone: the radio is free */
+        char state[32] = "";
+        if (fgets(state, sizeof(state), file) && !strncmp(state, "down", 4)) {
+            fclose(file);
+            break;
+        }
+        fclose(file);
+    }
+    /* the interface may have been recreated by the driver with a different ifindex */
+    setup->ifindex = sysfs_ifindex(setup->name);
+    if (!setup->ifindex) {
+        printf("monitor: %s è scomparsa col Wi-Fi spento; riprovo a crearla…\n", setup->name);
+        int wasDisabled = setup->wifiDisabled, downed = setup->wlan0Downed;
+        int setupError = monitor_setup(fd, family, setup);
+        if (setupError) return setupError;
+        setup->wifiDisabled = wasDisabled;
+        setup->wlan0Downed = downed;
+    }
+    iface_flags(setup->name, IFF_UP, 0);
+    error = nl_set_channel(fd, family, setup->ifindex, 1);
+    if (error) {
+        printf("monitor: i canali restano inaccessibili anche a radio libera (%s)\n",
+               strerror(-error));
+    }
+    return error;
+}
+
+int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
+{
+    mOut = out;
+    mMax = max;
+    mRooms = 0;
+    mBeaconsAny = 0;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    struct MonitorSetup setup;
+    int error = monitor_setup(fd, family, &setup);
+    if (error) {
+        printf("monitor: nessuna via disponibile su questo driver (%s)\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    if ((error = iface_flags(setup.name, IFF_UP, 0))) {
+        printf("monitor: ifup fallito (%s)\n", strerror(-error));
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+    /* the channel control needs an idle radio: do it before binding the capture socket, since
+     * it may recreate the interface (new ifindex) */
+    if ((error = monitor_prepare_channels(fd, family, &setup))) {
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+
+    int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (packet < 0) {
+        printf("monitor: socket AF_PACKET fallita (%s)\n", strerror(-errno));
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return -errno;
+    }
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = setup.ifindex;
+    if (bind(packet, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        printf("monitor: bind fallita (%s)\n", strerror(-errno));
+        close(packet);
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return -errno;
+    }
+    struct timeval tv = {0, 200 * 1000};
+    setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    printf("monitor: cattura per %u s sui canali 1-11 via %s\n", seconds, setup.name);
+    time_t started = time(NULL);
+    static uint8_t buffer[8192];
+    for (unsigned channel = 1; channel <= 11 && time(NULL) - started < seconds; ++channel) {
+        if ((error = nl_set_channel(fd, family, setup.ifindex, channel))) {
+            printf("monitor: canale %u rifiutato (%s)\n", channel, strerror(-error));
+            continue;
+        }
+        sMonChannel = channel;
+        unsigned beaconsBefore = mBeaconsAny;
+        time_t slice = time(NULL);
+        while (time(NULL) - slice < 1 && time(NULL) - started < seconds) {
+            ssize_t got = read(packet, buffer, sizeof(buffer));
+            if (got > 0) capture_frame(buffer, got);
+        }
+        printf("monitor: ch%u beacon visti finora %u (+%u)\n", channel, mBeaconsAny,
+               mBeaconsAny - beaconsBefore);
+        if (mRooms) break; /* found the room: no need to keep hopping */
+    }
+    close(packet);
+    monitor_teardown(fd, family, &setup);
+    close(fd);
+    printf("monitor: fine cattura, %d beacon totali, %d stanze LDN\n", mBeaconsAny, mRooms);
+    return mRooms;
+}
+
+/* ---------------- M3a: AP through the system's vendor hostapd ---------------- */
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+#define AP_CONF "/data/local/tmp/ldndroid-ap.conf"
+#define AP_LOG "/data/local/tmp/ldndroid-ap.log"
+#define AP_SSID "TestLDN"
+#define HOSTAPD_BIN "/vendor/bin/hw/hostapd"
+#define HOSTAPD_LIB "/vendor/lib64:/vendor/lib64/hw"
+
+/* Later milestones replace this hand-written config with the room's: SSID "Nintendo",
+ * vendor_elements = the LDN advertisement IEs, wpa_psk = the CCMP key derived from
+ * prod.keys (M4). The structure is already what the real config will look like. */
+static int write_ap_config(void)
+{
+    FILE *conf = fopen(AP_CONF, "w");
+    if (!conf) return -errno;
+    fprintf(conf, "interface=wlan0\n");
+    fprintf(conf, "driver=nl80211\n");
+    fprintf(conf, "ssid=%s\n", AP_SSID);
+    fprintf(conf, "channel=6\n");
+    fprintf(conf, "hw_mode=g\n");
+    fprintf(conf, "auth_algs=1\n");
+    fprintf(conf, "wpa=0\n");
+    fclose(conf);
+    return 0;
+}
+
+static int log_contains(const char *needle)
+{
+    FILE *log = fopen(AP_LOG, "r");
+    if (!log) return 0;
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), log)) {
+        if (strstr(line, needle)) {
+            found = 1;
+            break;
+        }
+    }
+    fclose(log);
+    return found;
+}
+
+int wifi_ap_test(unsigned seconds)
+{
+    int error = write_ap_config();
+    if (error) {
+        printf("ap: config non scrivibile (%s)\n", strerror(-error));
+        return error;
+    }
+    printf("ap: config scritta in %s\n", AP_CONF);
+    system("svc wifi disable");
+    sleep(2);
+    iface_flags("wlan0", IFF_UP, 0); /* hostapd sets the AP type itself via nl80211 */
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int log = open(AP_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+            close(log);
+        }
+        setenv("LD_LIBRARY_PATH", HOSTAPD_LIB, 1);
+        execl(HOSTAPD_BIN, "hostapd", "-dd", AP_CONF, (char *) NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        printf("ap: fork fallita\n");
+        system("svc wifi enable");
+        return -errno;
+    }
+    printf("ap: hostapd avviato (pid %d), attendo AP-ENABLED (max %u s)…\n", (int) pid, seconds);
+    int enabled = 0;
+    for (unsigned i = 0; i < seconds; ++i) {
+        sleep(1);
+        if (kill(pid, 0) != 0) break; /* exited early: the log tells why */
+        if (log_contains("AP-ENABLED")) {
+            enabled = 1;
+            break;
+        }
+    }
+    if (enabled) {
+        printf("ap: AP-ENABLED — il telefono sta trasmettendo beacon \"%s\" (ch 6)!\n", AP_SSID);
+        printf("ap: verificabile ora da un altro dispositivo (cerca la rete %s)\n", AP_SSID);
+        sleep(5); /* keep it on briefly so the user can see it */
+    } else {
+        printf("ap: AP-ENABLED non visto — ultime righe di %s:\n", AP_LOG);
+        FILE *log = fopen(AP_LOG, "r");
+        if (log) {
+            char line[512];
+            unsigned shown = 0;
+            long length = 0;
+            fseek(log, 0, SEEK_END);
+            length = ftell(log);
+            fseek(log, length > 2048 ? length - 2048 : 0, SEEK_SET);
+            while (fgets(line, sizeof(line), log) && shown < 8) {
+                printf("  %s", line);
+                ++shown;
+            }
+            fclose(log);
+        }
+    }
+    kill(pid, SIGTERM);
+    waitpid(pid, NULL, 0);
+    system("svc wifi enable");
+    printf("ap: Wi-Fi riattivato\n");
+    return enabled ? 0 : -EIO;
+}
+
+int wifi_scan_rooms(struct WifiRoom *out, int max)
+{
+    sOut = out;
+    sMax = max;
+    sRooms = 0;
+    sNetworks = 0;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int error = nl_trigger_scan(fd, family);
+    if (error) {
+        printf("wifi: TRIGGER_SCAN errore %s\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    for (int attempt = 0; attempt < 12 && !sNetworks; ++attempt) {
+        usleep(500 * 1000);
+        error = nl_dump_scan_results(fd, family);
+        if (error) {
+            printf("wifi: GET_SCAN errore %s (tentativo %d)\n", strerror(-error), attempt + 1);
+        }
+    }
+    close(fd);
+    printf("wifi: scan completa, %d reti viste, %d stanze LDN\n", sNetworks, sRooms);
+    return sRooms;
+}
+
+int wifi_last_scan_networks(void) { return sNetworks; }

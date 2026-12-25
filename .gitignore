@@ -1,0 +1,14 @@
+# Android build output and machine-specific files
+android/core/
+android/core-build/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/app/src/main/jniLibs/
+android/local.properties
+android/.idea/
+android/*.apk
+# ldndroid build output
+native/ldndroid/bin/
+*.keystore

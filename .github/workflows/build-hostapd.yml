@@ -1,0 +1,202 @@
+name: Build hostapd (Android arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths: ['.github/workflows/build-hostapd.yml']
+
+jobs:
+  hostapd:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NDK
+        run: |
+          curl -sL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q ndk.zip
+          echo "TOOLCHAIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_ENV
+
+      # Ricetta validata in locale (build host OK):
+      # - autotools se possibile; fallback manuale (config.h minimo + -D_GNU_SOURCE)
+      - name: Build libnl (static, arm64)
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config bison flex gettext
+          curl -sL -o libnl.tar.gz https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz
+          tar xzf libnl.tar.gz
+          cd libnl-libnl3_11_0
+          if ./autogen.sh > ../libnl-autogen.log 2>&1; then
+            if ./configure --host=aarch64-linux-android CC=aarch64-linux-android24-clang \
+                 --enable-static --disable-shared --disable-cli --disable-pthreads --disable-docs \
+                 --prefix=$PWD/out > ../libnl-configure.log 2>&1 && \
+               make -j4 > ../libnl-make.log 2>&1 && \
+               make install > ../libnl-install.log 2>&1; then
+              echo "LIBNL_MODE=autotools" >> $GITHUB_ENV
+              ls -la out/lib
+              exit 0
+            fi
+          fi
+          echo "=== autotools fallito, compilazione manuale (ricetta validata) ==="
+          rm -rf out /tmp/nl-obj
+          mkdir -p out/lib out/include/libnl3 /tmp/nl-obj
+          for d in include/*/; do
+            case "$d" in *linux-private*) continue ;; esac
+            cp -r "$d" out/include/libnl3/
+          done
+          cat > include/config.h <<'EOF'
+          #define NL_DEBUG 0
+          #define VERSION "3.11.0"
+          #define HAVE_SYS_SOCKET_H 1
+          #define HAVE_LINUX_NETLINK_H 1
+          #define HAVE_LINUX_GENETLINK_H 1
+          #define HAVE_STDINT_H 1
+          #define HAVE_INTTYPES_H 1
+          #define HAVE_SYS_TIME_H 1
+          #define HAVE_UNISTD_H 1
+          #define HAVE_STRING_H 1
+          #define HAVE_STDLIB_H 1
+          #define HAVE_STDIO_H 1
+          #define HAVE_POLL_H 1
+          #define HAVE_ENDIAN_H 1
+          EOF
+          sed -e 's/@MAJ_VERSION@/3/g' -e 's/@MIN_VERSION@/11/g' -e 's/@MIC_VERSION@/0/g' \
+            include/netlink/version.h.in > include/netlink/version.h
+          cp include/config.h out/include/libnl3/netlink/config.h
+          C=aarch64-linux-android24-clang
+          for f in $(find lib -name '*.c' ! -path 'lib/cli/*' ! -path 'lib/netfilter/*' ! -path 'lib/route/*'); do
+            $C -O2 -D_GNU_SOURCE -femulated-tls -Iinclude -Ilib -c "$f" \
+              -o "/tmp/nl-obj/$(echo "$f" | tr '/' '_').o" || { echo "MANUAL-FAIL: $f"; exit 1; }
+          done
+          ar rcs out/lib/libnl-3.a /tmp/nl-obj/*.o
+          ar rcs out/lib/libnl-genl-3.a /tmp/nl-obj/lib_genl_*.o
+          echo "LIBNL_MODE=manual" >> $GITHUB_ENV
+          ls -la out/lib
+
+      # hostapd 2.11 (w1.fi). IMPORTANTE (validato in locale):
+      # - CFLAGS va in .config (da cmdline sovrascrive gli -I../src di hostapd!)
+      # - CONFIG_INTERNAL_LIBTOMMATH=y per il TLS interno senza dipendenze
+      - name: Build hostapd (arm64, static)
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          curl -sL -o hostapd.tar.gz https://w1.fi/releases/hostapd-2.11.tar.gz
+          tar xzf hostapd.tar.gz
+          cd hostapd-2.11/hostapd
+          # DRIVER_HOSTAP (schede prism legacy) confligge con bionic: fuori.
+          # Serve solo nl80211.
+          sed 's/^CONFIG_DRIVER_HOSTAP=y/#CONFIG_DRIVER_HOSTAP=y/' defconfig > .config
+          cat >> .config <<EOF
+          CONFIG_DRIVER_NL80211=y
+          CONFIG_LIBNL32=y
+          CONFIG_TLS=internal
+          CONFIG_INTERNAL_LIBTOMMATH=y
+          CONFIG_IEEE80211N=y
+          CONFIG_IEEE80211AX=n
+          CONFIG_ACS=n
+          CONFIG_RSN_PREAUTH=n
+          CONFIG_IEEE80211W=n
+          CONFIG_FULL_DYNAMIC_VLAN=n
+          CONFIG_VLAN_NETLINK=n
+          CONFIG_LIBNL3_ROUTE=n
+          CONFIG_NO_RADIUS=y
+          CONFIG_NO_ACCOUNTING=y
+          CONFIG_NO_VLAN=y
+          # ECC non disponibile col TLS interno: fuori tutto ciò che la usa
+          CONFIG_DPP=
+          CONFIG_DPP2=
+          CONFIG_DPP3=
+          CONFIG_SAE=
+          CONFIG_SAE_PK=
+          CONFIG_OWE=
+          CONFIG_PASN=
+          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -D_GNU_SOURCE -include $(pwd)/../../android-shim.h
+          EOF
+          # shim bionic: in_addr_t e simili prima di ogni header
+          cat > ../../android-shim.h <<'EOF'
+          #ifndef ANDROID_SHIM_H
+          #define ANDROID_SHIM_H
+          #include <sys/types.h>
+          #include <netinet/in.h>
+          #include <arpa/inet.h>
+          #include <stdint.h>
+          #ifndef in_addr_t
+          typedef uint32_t in_addr_t;
+          #endif
+          #endif
+          EOF
+          # ancoraggio TLS: una variabile __thread di 64B allineata a 64 forza lld
+          # a produrre PT_TLS con p_align=64 e vaddr 64-aligned (skew=0) — l'unico
+          # layout che bionic arm64 accetta (check: libc/bionic/bionic_elf_tls.cpp).
+          # Compilata SENZA -femulated-tls: serve una .tdata reale.
+          cat > ../../dummy-tls.c <<'EOF'
+          __thread unsigned long long __ldndroid_tls_anchor
+              __attribute__((aligned(64), used)) = 0x4C444EULL;
+          EOF
+          aarch64-linux-android24-clang -O2 -fno-emulated-tls -c ../../dummy-tls.c -o ../../dummy-tls.o
+          make clean || true
+          make -j4 \
+            CC=aarch64-linux-android24-clang \
+            AR=aarch64-linux-android-ar \
+            LIBS="$(pwd)/../../dummy-tls.o -L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -lm -static" \
+            LIBS_c="" \
+            hostapd > ../../hostapd-make.log 2>&1 || { tail -60 ../../hostapd-make.log; exit 1; }
+          # bionic: PT_TLS p_align >= 64 (con emulated TLS il segmento non esiste)
+          python3 "$GITHUB_WORKSPACE/.github/scripts/fix-tls-align.py" hostapd
+          llvm-strip hostapd || true
+          file hostapd
+          ls -la hostapd
+
+      - name: Diagnostica TLS (sempre — chi possiede .tdata/.tbss?)
+        if: always()
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          {
+            echo "LIBNL_MODE=${LIBNL_MODE:-n/a} (run ${{ github.run_id }})"
+            echo "--- oggetti con sezioni TLS ---"
+            for o in $(find . -name '*.o' | sort); do
+              if llvm-readelf -S "$o" 2>/dev/null | grep -qE '\.tdata|\.tbss'; then
+                echo "TLS-OWNER: $o"
+                llvm-readelf -S "$o" 2>/dev/null | grep -E '\.tdata|\.tbss'
+              fi
+            done
+            echo "(fine lista oggetti)"
+            echo "--- PT_TLS del binario ---"
+            llvm-readelf -l hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -B1 -A2 "TLS" || echo "(nessun PT_TLS)"
+            echo "--- verifica invariante bionic (align>=64 e vaddr%64==0) ---"
+            python3 "$GITHUB_WORKSPACE/.github/scripts/check-tls.py" hostapd-2.11/hostapd/hostapd || true
+            echo "--- simboli emutls nel binario ---"
+            llvm-nm hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -c emutls || true
+          } > tls-diag.md
+          git config user.name "ci-diag"
+          git config user.email "ci-diag@noreply.github.com"
+          git add -f tls-diag.md
+          git commit -m "tls-diag (run ${{ github.run_id }})" || true
+          git push || true
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: hostapd-android64
+          path: hostapd-2.11/hostapd/hostapd
+
+      - name: Salva diagnostica nel repo (i log non scaricabili dalla sandbox)
+        if: failure()
+        run: |
+          git config user.name "ci-diag"
+          git config user.email "ci-diag@noreply.github.com"
+          {
+            echo "LIBNL_MODE=${LIBNL_MODE:-n/a} (run ${{ github.run_id }})"
+            echo '```'
+            tail -c 2000 libnl-autogen.log 2>/dev/null || true
+            tail -c 2000 libnl-configure.log 2>/dev/null || true
+            tail -c 2000 libnl-make.log 2>/dev/null || true
+            tail -c 6000 hostapd-make.log 2>/dev/null || true
+            tail -c 3000 hostapd-2.11/hostapd-make.log 2>/dev/null || true
+            echo '```'
+          } > ci-diag.md || true
+          git add -f ci-diag.md
+          git commit -m "CI diag (run ${{ github.run_id }})" || true
+          git push || true

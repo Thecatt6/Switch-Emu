@@ -1,0 +1,215 @@
+/* ldndroid: entry point. MPL-2.0 original code.
+ *
+ *   ldndroid probe                radio/system capability report (also useful on a PC)
+ *   ldndroid serve [--port N]     the GB-Link serial protocol over TCP loopback for the app
+ *   ldndroid host                 host the room standalone (test path, prints events)
+ */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "dispatch.h"
+#include "ldn_keys.h"
+#include "ldn_appdata.h"
+#include "ldn_selftest.h"
+#include "ldn_pia_bridge.h"
+#include "ldn_room.h"
+#include "ldn_wire.h"
+#include "transport.h"
+#include "wifi.h"
+#include "wifi_probe.h"
+
+#define DEFAULT_PORT 54242
+
+/* Serve mode: room events reach the game as wire events; datagrams as kind-5 frames. */
+static void room_event_to_wire(const char *line) { ldn_wire_send_line("%s", line); }
+
+static void room_udp_to_wire(const uint8_t ip[4], const uint8_t *data, size_t len)
+{
+    ldn_wire_send_udp(ip, data, len);
+}
+
+static volatile sig_atomic_t g_hostStop;
+
+static void on_host_signal(int signalNumber)
+{
+    (void) signalNumber;
+    g_hostStop = 1;
+}
+
+static int host_standalone(int argc, char **argv)
+{
+    int channel = 6, visible = 0, pia = 1;
+    const char *name = "LDNDROID", *keysPath = "/data/local/tmp/ldn.keys";
+    for (int i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--no-pia")) pia = 0; /* flag, no value */
+        else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
+        else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysPath = argv[++i];
+    }
+    if (access(keysPath, R_OK) == 0) ldn_room_load_keys_file(keysPath);
+    int kek, gen, m00, m12;
+    ldn_keys_status(&kek, &gen, &m00, &m12);
+    if (!kek || !gen || !m12) {
+        fprintf(stderr,
+                "ldndroid host: chiavi LDN assenti (kek=%d gen=%d master12=%d) — parto con\n"
+                "  chiavi casuali di test (la Switch rifiutera' la stanza finche' non metti\n"
+                "  le vere da prod.keys in %s: righe kek=<32hex> gen=<32hex> master12=<32hex>).\n",
+                kek, gen, m12, keysPath);
+    }
+    signal(SIGPIPE, SIG_IGN);
+    ldn_room_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.communication_id = LDN_FRLG_COMM_ID;
+    cfg.scene_id = LDN_FRLG_SCENE_ID;
+    cfg.channel = channel;
+    cfg.app_version = LDN_FRLG_APP_VERSION;
+    cfg.maximum = LDN_FRLG_MAX_MEMBERS;
+    cfg.host_name = name;
+    cfg.visible = visible;
+    /* a joining Switch reads FRLG's Pia app data from the advertisement: without it the
+     * game cannot list or join the room */
+    ldn_frlg_room_t roomData;
+    memset(&roomData, 0, sizeof(roomData));
+    roomData.name = name;
+    roomData.players = 1;
+    roomData.language = 2;    /* English */
+    roomData.game_version = 3;
+    roomData.nationally = 1;
+    roomData.has_card = 1;
+    roomData.trade_type = 1;
+    roomData.trainer_id = (uint16_t)(cfg.communication_id & 0xffff);
+    static uint8_t appData[LDN_FRLG_APP_DATA_MAX];
+    int appLen = ldn_frlg_app_data(appData, sizeof(appData), &roomData);
+    if (appLen > 0) {
+        cfg.app_data = appData;
+        cfg.app_data_len = appLen;
+        fprintf(stderr, "ldndroid: app data FRLG %d bytes (leader \"%s\")\n", appLen, name);
+    }
+    int error = ldn_room_start(&cfg);
+    if (error) {
+        fprintf(stderr, "ldndroid host: stanza non avviata (%s)\n", strerror(-error));
+        return 1;
+    }
+    /* Pia bridge: decrypts what the consoles send and answers them. Off only with --no-pia. */
+    if (pia) {
+        uint8_t ssid[16];
+        ldn_room_ssid(ssid);
+        if (ldn_pia_bridge_start(ssid, ldn_room_ip()) == 0) {
+            fprintf(stderr, "ldndroid: bridge Pia attivo (decifra e risponde alle console)\n");
+        } else {
+            fprintf(stderr, "ldndroid: bridge Pia non avviato (vedi sopra); la stanza resta su\n");
+        }
+    }
+    fprintf(stderr,
+            "ldndroid: stanza attiva (ch %d, %s). SSID esadecimale %s. Ctrl+C per fermare\n"
+            "  (ferma anche hostapd: niente processi orfani che occupano wlan0).\n",
+            channel, ldn_room_ip(), visible ? "VISIBILE" : "nascosto");
+    /* without this, Ctrl+C killed the daemon leaving hostapd orphaned on wlan0 with
+     * the old config — the room then "disappeared" for every later run */
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_host_signal;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    while (!g_hostStop) pause();
+    ldn_pia_bridge_stop();
+    ldn_room_stop();
+    fprintf(stderr, "ldndroid: stanza fermata.\n");
+    return 0;
+}
+
+static int serve(int port)
+{
+    signal(SIGPIPE, SIG_IGN);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (listener < 0) {
+        perror("socket");
+        return 1;
+    }
+    int one = 1;
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons((unsigned short) port);
+    if (bind(listener, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        perror("bind");
+        return 1;
+    }
+    if (listen(listener, 1) < 0) {
+        perror("listen");
+        return 1;
+    }
+    fprintf(stderr, "ldndroid: in ascolto su 127.0.0.1:%d (in attesa dell'app)\n", port);
+    for (;;) {
+        int client = accept(listener, NULL, NULL);
+        if (client < 0) continue;
+        ldnd_transport_set(client);
+        /* The firmware greets a new host connection with the hello frame; the app counts on
+         * it after opening the link. */
+        ldn_wire_enable();
+        ldn_room_set_event(room_event_to_wire);
+        /* with the Pia bridge running the room's datagrams belong to it */
+        if (ldn_pia_bridge_running()) ldn_pia_bridge_attach();
+        else ldn_room_set_udp_in(room_udp_to_wire);
+        static uint8_t buffer[4096];
+        ssize_t got;
+        while ((got = read(client, buffer, sizeof(buffer))) > 0) {
+            for (ssize_t i = 0; i < got; ++i) {
+                ldn_wire_feed(buffer[i], ldnd_dispatch);
+            }
+        }
+        ldnd_transport_set(-1);
+        close(client);
+        if (ldn_pia_bridge_running()) ldn_pia_bridge_stop();
+        fprintf(stderr, "ldndroid: app disconnessa\n");
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 2 && !strcmp(argv[1], "probe")) {
+        return wifi_probe_report();
+    }
+    if (argc >= 2 && !strcmp(argv[1], "aptest")) {
+        return wifi_ap_test(12);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "selftest")) {
+        /* one module at a time, on the phone: no console and no other module needed */
+        int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
+        return failed < 0 ? 2 : failed == 0 ? 0 : 1;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "host")) {
+        return host_standalone(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "serve")) {
+        int port = DEFAULT_PORT;
+        for (int i = 2; i + 1 < argc; i += 2) {
+            if (!strcmp(argv[i], "--port")) {
+                port = atoi(argv[i + 1]);
+                if (port <= 0 || port > 65535) port = DEFAULT_PORT;
+            }
+        }
+        return serve(port);
+    }
+    fprintf(stderr,
+            "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
+            "       | ldndroid host [--channel N] [--name X]\n"
+            "       [--keys FILE] [--visible] [--no-pia]\n"
+            "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
+            "             preferisce la stanza nascosta, che resta il default)\n"
+            "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
+            "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"
+            "             pia-modules, all)\n"
+            "       | ldndroid serve [--port N]\n");
+    return 2;
+}

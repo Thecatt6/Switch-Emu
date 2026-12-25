@@ -1,0 +1,48 @@
+/* ldndroid: radio scan engine (M2). MPL-2.0 original code.
+ *
+ * Triggers an nl80211 scan on wlan0 (the framework-managed interface: commands work on it,
+ * as verified on the target device) and collects the cached results (GET_SCAN), extracting
+ * every beacon with the LDN room SSID. The result cache of some vendor drivers is picky about
+ * who reads it; if it stays empty the fallback (next milestone) is a dedicated monitor
+ * interface — the radio reports MONITOR support.
+ */
+#ifndef LDNDROID_WIFI_H
+#define LDNDROID_WIFI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct WifiRoom {
+    uint8_t bssid[6];
+    int channel;
+    char ssid[33];
+    /* The beacon IEs after the SSID (vendor IEs and co.), hex encoded, room payload inside. */
+    char iesHex[520];
+};
+
+/* One scan round trip; returns the number of LDN rooms found (at most `max`), or a negative
+ * errno on failure. Also fills `out` with the rooms. Diagnostics go to stdout. */
+int wifi_scan_rooms(struct WifiRoom *out, int max);
+
+/* M2b: dedicated monitor interface + raw beacon capture (AF_PACKET), hopping channels
+ * 1..11 for `seconds`. Bypasses the vendor scan-results cache entirely — the ESP32-like
+ * path. Same return convention as wifi_scan_rooms. */
+int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
+
+/* M3a: start an AP through the system's vendor hostapd (VERIFIED on scsc_wlbt: real beacons
+ * visible from other devices). Config and log live in /data/local/tmp; the Wi-Fi framework
+ * is disabled for the test and re-enabled afterwards. 0 = AP-ENABLED seen. */
+int wifi_ap_test(unsigned seconds);
+
+/* M3b: transmit one raw 802.11 management frame from the interface (nl80211 CMD_FRAME).
+ * Used for the room's advertisement action frames. freq 0 = current channel.
+ * 0 = sent. */
+int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq);
+/* Which attribute set the driver accepted for CMD_FRAME (-1 until one works). */
+int wifi_send_frame_path(void);
+const char *wifi_send_frame_path_name(void);
+
+/* Number of networks seen in the last scan (diagnostic). */
+int wifi_last_scan_networks(void);
+
+#endif
