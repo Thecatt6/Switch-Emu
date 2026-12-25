@@ -43,7 +43,10 @@ jobs:
           echo "=== autotools fallito, compilazione manuale (ricetta validata) ==="
           rm -rf out /tmp/nl-obj
           mkdir -p out/lib out/include/libnl3 /tmp/nl-obj
-          cp -r include/netlink out/include/libnl3/
+          for d in include/*/; do
+            case "$d" in *linux-private*) continue ;; esac
+            cp -r "$d" out/include/libnl3/
+          done
           cat > include/config.h <<'EOF'
           #define NL_DEBUG 0
           #define VERSION "3.11.0"
@@ -109,7 +112,20 @@ jobs:
           CONFIG_SAE_PK=
           CONFIG_OWE=
           CONFIG_PASN=
-          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -D_GNU_SOURCE
+          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -D_GNU_SOURCE -include $(pwd)/../../android-shim.h
+          EOF
+          # shim bionic: in_addr_t e simili prima di ogni header
+          cat > ../../android-shim.h <<'EOF'
+          #ifndef ANDROID_SHIM_H
+          #define ANDROID_SHIM_H
+          #include <sys/types.h>
+          #include <netinet/in.h>
+          #include <arpa/inet.h>
+          #include <stdint.h>
+          #ifndef in_addr_t
+          typedef uint32_t in_addr_t;
+          #endif
+          #endif
           EOF
           make clean || true
           make -j4 \
