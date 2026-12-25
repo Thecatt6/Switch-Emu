@@ -55,6 +55,7 @@ static struct {
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
+    int debugDumps;            /* hex dumps of unparsable auth frames (max 3) */
     uint8_t adv[1536];
     size_t advLen;
     uint8_t appData[LDN_MAX_APP_DATA];
@@ -590,7 +591,16 @@ static void handle_auth_frame(const uint8_t *src, const uint8_t *body, size_t le
     ldn_host_request_t req;
     static uint8_t work[1536];
     if (!ldn_host_parse_request(&room.net, body, len, &req, work, sizeof(work))) {
-        emit("LDN_ROOM auth request from station failed to parse");
+        /* A console we cannot parse yet is the interesting case: show the head of the
+         * frame (first 3 per station, never any key material) so the mismatch is visible */
+        if (room.debugDumps < 3) {
+            char hex[3 * 24 + 1];
+            unsigned n = len < 24 ? (unsigned) len : 24;
+            for (unsigned i = 0; i < n; ++i) snprintf(hex + 3 * i, 4, "%02x ", body[i]);
+            hex[3 * n] = 0;
+            emit("LDN_ROOM auth unparsed len=%u head=%s", (unsigned) len, hex);
+            ++room.debugDumps;
+        }
         return;
     }
     emit("LDN_ROOM auth request name=%s app=%u platform=%u", req.name,
