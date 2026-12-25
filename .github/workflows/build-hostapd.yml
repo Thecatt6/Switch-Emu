@@ -20,24 +20,27 @@ jobs:
 
       - name: Build libnl (static, arm64)
         run: |
+          set -x
+          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config bison flex gettext
           export PATH=$TOOLCHAIN:$PATH
-          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf libtool bison flex pkg-config
           curl -sL -o libnl.tar.gz https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz
           tar xzf libnl.tar.gz
           cd libnl-libnl3_11_0
-          ./autogen.sh
+          ./autogen.sh > ../libnl-autogen.log 2>&1 || { cat ../libnl-autogen.log; exit 1; }
           ./configure \
             --host=aarch64-linux-android \
             CC=aarch64-linux-android24-clang \
             --enable-static --disable-shared \
-            --disable-cli --disable-pthreads \
-            --prefix=$PWD/out
-          make -j4
-          make install
+            --disable-cli --disable-pthreads --disable-docs \
+            --prefix=$PWD/out > ../libnl-configure.log 2>&1 || { tail -60 ../libnl-configure.log; exit 1; }
+          make -j4 > ../libnl-make.log 2>&1 || { tail -60 ../libnl-make.log; exit 1; }
+          make install > ../libnl-install.log 2>&1 || { tail -40 ../libnl-install.log; exit 1; }
+          ls -la out/lib
           echo "libnl build ok"
 
       - name: Build hostapd (arm64, static)
         run: |
+          set -x
           export PATH=$TOOLCHAIN:$PATH
           curl -sL -o hostapd.tar.gz https://w1.fi/releases/hostapd-2.11.tar.gz
           tar xzf hostapd.tar.gz
@@ -50,9 +53,7 @@ jobs:
           CONFIG_IEEE80211N=y
           CONFIG_IEEE80211AX=n
           CONFIG_ACS=n
-          CONFIG_IEEE8021X_EAPOL=n
           CONFIG_RSN_PREAUTH=n
-          CONFIG_PEERKEY=n
           CONFIG_IEEE80211W=n
           CONFIG_FULL_DYNAMIC_VLAN=n
           CONFIG_VLAN_NETLINK=n
@@ -65,19 +66,26 @@ jobs:
           make -j4 \
             CC=aarch64-linux-android24-clang \
             AR=aarch64-linux-android-ar \
-            CFLAGS="-I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -I$(pwd)/../src -O2" \
+            CFLAGS="-I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -O2" \
             LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
             LIBS_c="" \
-            hostapd
+            hostapd > ../hostapd-make.log 2>&1 || { tail -80 ../hostapd-make.log; exit 1; }
           aarch64-linux-android-strip hostapd
           file hostapd
-
-      - name: Smoke test config (host build sanity only)
-        run: |
-          cd hostapd-2.11/hostapd
-          ./hostapd -v 2>/dev/null || true
+          ls -la hostapd
 
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: hostapd-android64
           path: hostapd-2.11/hostapd/hostapd
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: hostapd-build-logs
+          path: |
+            libnl-*.log
+            hostapd-make.log
+            libnl-libnl3_11_0/config.log
+          if-no-files-found: ignore
