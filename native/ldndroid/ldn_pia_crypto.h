@@ -48,8 +48,10 @@ int ldn_pia_decrypt(const ldn_pia_crypto_t *crypto, const uint8_t *datagram, siz
 /* zstd: the console compresses most datagrams, so decoding is required to read them.
  * Sending needs no compressor — a raw block is valid zstd and is what Pia accepts. */
 int ldn_pia_compress_raw(const uint8_t *in, size_t len, uint8_t *out, size_t outCap);
-/* Decompressed length, or -1 when the frame is not supported yet (see the zstd note in the
- * .c file: only raw/RLE blocks are decoded until the full decoder is vendored). */
+/* Decompressed length; -1 for a frame that is not zstd at all, -2 when the frame cannot be
+ * decoded (truncated/unsupported). Full zstd decoder vendored in third_party/zstd. */
 int ldn_pia_decompress(const uint8_t *in, size_t len, uint8_t *out, size_t outCap);
+/* 0 when the zstd context could not be allocated (only raw/RLE frames decode then). */
+int ldn_pia_decompress_available(void);
 
 #endif

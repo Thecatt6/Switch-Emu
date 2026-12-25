@@ -17,7 +17,7 @@ static void check(int condition, const char *what)
     }
 }
 
-int main(void)
+int ldn_test_appdata(void)
 {
     ldn_frlg_room_t room;
     memset(&room, 0, sizeof(room));
@@ -84,6 +84,14 @@ int main(void)
     check(ldn_frlg_app_data(small, sizeof(small), &room) == -1, "small buffer refused");
     check(ldn_frlg_read_record(small, sizeof(small), rec) == -1, "short buffer not a record");
 
-    printf(failures ? "== FAILURES: %d ==\n" : "== ALL OK ==\n", failures);
-    return failures ? 1 : 0;
+    return failures;
 }
+
+#ifdef LDN_TEST_STANDALONE /* built as its own binary by scripts/build-ldndroid.sh */
+int main(void)
+{
+    int failed = ldn_test_appdata();
+    printf(failed ? "== FAILURES: %d ==\n" : "== ALL OK ==\n", failed);
+    return failed ? 1 : 0;
+}
+#endif

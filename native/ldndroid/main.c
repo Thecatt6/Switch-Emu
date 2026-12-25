@@ -16,6 +16,7 @@
 #include "dispatch.h"
 #include "ldn_keys.h"
 #include "ldn_appdata.h"
+#include "ldn_selftest.h"
 #include "ldn_room.h"
 #include "ldn_wire.h"
 #include "transport.h"
@@ -166,6 +167,11 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "aptest")) {
         return wifi_ap_test(12);
     }
+    if (argc >= 2 && !strcmp(argv[1], "selftest")) {
+        /* one module at a time, on the phone: no console and no other module needed */
+        int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
+        return failed < 0 ? 2 : failed == 0 ? 0 : 1;
+    }
     if (argc >= 2 && !strcmp(argv[1], "host")) {
         return host_standalone(argc, argv);
     }
@@ -180,10 +186,12 @@ int main(int argc, char **argv)
         return serve(port);
     }
     fprintf(stderr,
-            "uso: ldndroid probe | ldndroid aptest | ldndroid host [--channel N] [--name X]\n"
+            "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
+            "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
+            "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto, all)\n"
             "       | ldndroid serve [--port N]\n");
     return 2;
 }

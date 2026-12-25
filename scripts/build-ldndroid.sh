@@ -15,21 +15,36 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC="$HERE/../native/ldndroid"
 APP="$HERE/../android/app"
 
-SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c ldn_room.c ldn_appdata.c ldn_pia_crypto.c"
+# M5 modules are compiled in with their self-tests, so `ldndroid selftest [module]` works on
+# the phone: each layer can be validated on its own, without a console.
+ZSTD_SOURCES="third_party/zstd/lib/common/debug.c third_party/zstd/lib/common/entropy_common.c \
+third_party/zstd/lib/common/error_private.c third_party/zstd/lib/common/fse_decompress.c \
+third_party/zstd/lib/common/pool.c third_party/zstd/lib/common/threading.c \
+third_party/zstd/lib/common/xxhash.c third_party/zstd/lib/common/zstd_common.c \
+third_party/zstd/lib/decompress/huf_decompress.c third_party/zstd/lib/decompress/zstd_ddict.c \
+third_party/zstd/lib/decompress/zstd_decompress.c \
+third_party/zstd/lib/decompress/zstd_decompress_block.c"
+TEST_SOURCES="test_ldn_keys.c test_ldn_appdata.c test_ldn_pia_crypto.c"
+SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c \
+ldn_room.c ldn_appdata.c ldn_pia_crypto.c ldn_selftest.c $TEST_SOURCES $ZSTD_SOURCES"
+# the vendored decoder only needs decompression, single-threaded, no legacy formats
+DEFS="-I. -DZSTD_LEGACY_SUPPORT=0 -DZSTD_MULTITHREAD=0 -DZSTD_DISABLE_ASM"
 
 host_build() {
     mkdir -p "$SRC/bin/host"
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/ldndroid" $SOURCES )
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -o "$SRC/bin/host/ldndroid" $SOURCES )
     echo "ldndroid (host): $SRC/bin/host/ldndroid"
-    # self-tests: key ladder/advertisement and the FRLG room application data
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/test_ldn_keys" \
-        test_ldn_keys.c ldn_keys.c ldn_crypto.c ldn_appdata.c && \
+    # self-tests, one binary per module (the daemon runs the same functions on the phone)
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+        -o "$SRC/bin/host/test_ldn_keys" test_ldn_keys.c ldn_keys.c ldn_crypto.c \
+        ldn_appdata.c && \
       "$SRC/bin/host/test_ldn_keys" && \
-      ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/test_ldn_appdata" \
-        test_ldn_appdata.c ldn_appdata.c && "$SRC/bin/host/test_ldn_appdata" && \
-      ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/test_ldn_pia_crypto" \
-        test_ldn_pia_crypto.c ldn_pia_crypto.c ldn_crypto.c && \
-      "$SRC/bin/host/test_ldn_pia_crypto" )
+      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+        -o "$SRC/bin/host/test_ldn_appdata" test_ldn_appdata.c ldn_appdata.c && \
+      "$SRC/bin/host/test_ldn_appdata" && \
+      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+        -o "$SRC/bin/host/test_ldn_pia_crypto" test_ldn_pia_crypto.c ldn_pia_crypto.c \
+        ldn_crypto.c $ZSTD_SOURCES && "$SRC/bin/host/test_ldn_pia_crypto" )
 }
 
 find_cc() {

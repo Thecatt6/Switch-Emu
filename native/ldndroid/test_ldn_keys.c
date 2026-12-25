@@ -30,7 +30,7 @@ static void wb64_be(uint8_t *p, uint64_t v)
     for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (56 - 8 * i));
 }
 
-int main(void)
+int ldn_test_keys(void)
 {
     uint8_t key[16], pt[28], iv[16], aad[64], nonce[12], got[64], want[64];
     for (int i = 0; i < 16; ++i) key[i] = (uint8_t)i;
@@ -155,6 +155,14 @@ int main(void)
         }
     }
 
-    printf(fails ? "== %d FAILURES ==\n" : "== ALL OK ==\n", fails);
-    return fails != 0;
+    return fails;
 }
+
+#ifdef LDN_TEST_STANDALONE /* built as its own binary by scripts/build-ldndroid.sh */
+int main(void)
+{
+    int failed = ldn_test_keys();
+    printf(failed ? "== FAILURES: %d ==\n" : "== ALL OK ==\n", failed);
+    return failed ? 1 : 0;
+}
+#endif

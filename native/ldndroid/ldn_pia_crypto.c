@@ -5,6 +5,11 @@
 
 #include "ldn_crypto.h"
 
+/* Vendored zstd decoder (BSD-3, see third_party/zstd): the console compresses almost every
+ * datagram, so reading one requires real decompression, not just raw blocks. */
+#define ZSTD_STATIC_LINKING_ONLY
+#include "third_party/zstd/lib/zstd.h"
+
 static const uint8_t kSessionKey[16] = {0x83, 0xca, 0x7f, 0xab, 0x73, 0x4c, 0x34, 0x63,
                                         0x3b, 0x10, 0x18, 0x35, 0x26, 0xc1, 0xe8, 0x5b};
 static const uint8_t kMagic[4] = {0x32, 0xab, 0x98, 0x64};
@@ -105,18 +110,12 @@ int ldn_pia_decrypt(const ldn_pia_crypto_t *crypto, const uint8_t *datagram, siz
     return (int)body;
 }
 
-/* ---- zstd ----------------------------------------------------------------------------
- * A zstd frame is a magic number (0xFD2FB528, little-endian on the wire), an optional
- * window descriptor, and a sequence of blocks. Blocks carry a 3-bit type and a 21-bit size:
- *   0 raw (bytes follow as-is), 1 RLE (one byte, repeated), 2 compressed.
- * Pia's own datagrams are always compressed, but raw/RLE blocks are enough to *send*, which
- * is the part the daemon needs today (GB-Link: "sending uses raw blocks, which are valid
- * zstd with the header Pia expects"). Decoding a compressed block needs a full zstd decoder;
- * until that is vendored, ldn_pia_decompress() reports -2 for those frames instead of
- * silently returning garbage. */
-/* Frame header 0x00 (no dictionary, no content size, no checksum), window descriptor
- * 0x18 — the canonical form the console's own host uses — then one raw block marked last.
- * Verified with an independent zstd decoder (python-zstandard). */
+/* ---- zstd ---------------------------------------------------------------------------- */
+
+/* Sending never needs a compressor: a raw block is valid zstd, and that is what Pia's own
+ * host sends for small bodies. Frame header 0x00 (no dictionary, no content size, no
+ * checksum), window descriptor 0x18 (the canonical form the console's host uses), then one
+ * raw block marked last. Verified against an independent zstd decoder. */
 int ldn_pia_compress_raw(const uint8_t *in, size_t len, uint8_t *out, size_t outCap)
 {
     if (!in || !out) return -1;
@@ -128,7 +127,6 @@ int ldn_pia_compress_raw(const uint8_t *in, size_t len, uint8_t *out, size_t out
     out[3] = 0xfd;
     out[4] = 0x00;                                    /* frame header descriptor */
     out[5] = 0x18;                                    /* window descriptor */
-    /* block header, 24 bits little-endian: last(1) | type(2) | size(21) */
     uint32_t blockHeader = (uint32_t)((uint32_t)len << 3 | 0u << 1 | 1u);
     out[6] = (uint8_t)blockHeader;
     out[7] = (uint8_t)(blockHeader >> 8);
@@ -137,9 +135,10 @@ int ldn_pia_compress_raw(const uint8_t *in, size_t len, uint8_t *out, size_t out
     return (int)(9 + len);
 }
 
-int ldn_pia_decompress(const uint8_t *in, size_t len, uint8_t *out, size_t outCap)
+/* Raw/RLE block decoder. Used when the zstd context cannot be allocated (a phone with a
+ * very fragmented heap), so the daemon can still read uncompressed datagrams. */
+static int decompress_blocks(const uint8_t *in, size_t len, uint8_t *out, size_t outCap)
 {
-    if (!in || !out) return -1;
     if (len < 5 || in[0] != 0x28 || in[1] != 0xb5 || in[2] != 0x2f || in[3] != 0xfd) return -1;
     uint8_t descriptor = in[4];
     size_t read = 5;
@@ -151,7 +150,7 @@ int ldn_pia_decompress(const uint8_t *in, size_t len, uint8_t *out, size_t outCa
     if (!singleSegment) skip += 1;                    /* window descriptor */
     skip += dictFlag == 1 ? 1 : dictFlag == 2 ? 2 : dictFlag == 3 ? 4 : 0;
     if (contentSizeFlag == 0) skip += singleSegment ? 1 : 0;
-    else skip += (size_t)1 << contentSizeFlag;        /* 1→2, 2→4, 3→8 bytes */
+    else skip += (size_t)1 << contentSizeFlag;        /* 1->2, 2->4, 3->8 bytes */
     if (read + skip > len) return -1;
     read += skip;
     size_t written = 0;
@@ -163,30 +162,51 @@ int ldn_pia_decompress(const uint8_t *in, size_t len, uint8_t *out, size_t outCa
         int last = (int)(header & 1);
         int type = (int)((header >> 1) & 3);
         size_t size = header >> 3;
-        if (type == 0) {                              /* raw */
+        if (type == 0) {
             if (read + size > len || written + size > outCap) return -1;
             memcpy(out + written, in + read, size);
             read += size;
             written += size;
-        } else if (type == 1) {                       /* RLE */
+        } else if (type == 1) {
             if (read + 1 > len || written + size > outCap) return -1;
             memset(out + written, in[read], size);
             read += 1;
             written += size;
         } else if (type == 3) {
-            return -1;                                /* reserved */
+            return -1;
         } else {
-            return -2;                                /* compressed: decoder not vendored yet */
+            return -2;                                /* compressed: needs the real decoder */
         }
         if (last) break;
     }
     if (checksum) {
         if (len - read < 4) return -1;
+        uint32_t expected = (uint32_t)in[read] | (uint32_t)in[read + 1] << 8 |
+                            (uint32_t)in[read + 2] << 16 | (uint32_t)in[read + 3] << 24;
+        if (ldn_pia_crc32(out, written) != expected) return -1;
         read += 4;
-        if (ldn_pia_crc32(out, written) !=
-            ((uint32_t)in[read - 4] | (uint32_t)in[read - 3] << 8 | (uint32_t)in[read - 2] << 16 |
-             (uint32_t)in[read - 1] << 24))
-            return -1;
     }
     return (int)written;
 }
+
+static ZSTD_DCtx *sDecodeContext;
+static int sDecodeContextFailed;
+
+int ldn_pia_decompress(const uint8_t *in, size_t len, uint8_t *out, size_t outCap)
+{
+    if (!in || !out) return -1;
+    if (len < 4 || in[0] != 0x28 || in[1] != 0xb5 || in[2] != 0x2f || in[3] != 0xfd) return -1;
+    if (!sDecodeContext && !sDecodeContextFailed) {
+        sDecodeContext = ZSTD_createDCtx();
+        if (!sDecodeContext) sDecodeContextFailed = 1;
+    }
+    if (sDecodeContext) {
+        size_t written = ZSTD_decompressDCtx(sDecodeContext, out, outCap, in, len);
+        if (ZSTD_isError(written)) return -2;          /* not a frame we can read */
+        ZSTD_DCtx_reset(sDecodeContext, ZSTD_reset_session_only);
+        return (int)written;
+    }
+    return decompress_blocks(in, len, out, outCap);
+}
+
+int ldn_pia_decompress_available(void) { return !sDecodeContextFailed; }
