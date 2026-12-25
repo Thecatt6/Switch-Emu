@@ -845,12 +845,17 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
         if (!setup->ifindex) return -EIO;
         return 0;
     }
-    printf("monitor: interfaccia nuova rifiutata (%s) — provo a cambiare tipo a p2p0/wlan0\n",
+    printf("monitor: interfaccia nuova rifiutata (%s) — provo a cambiare tipo a una esistente\n",
            strerror(-error));
+    /* Order matters. The retype is one-way on this driver, so the interface we sacrifice must
+     * never be the one that transmits: wifi-aware0 (NAN) and swlan0 are idle, p2p0 is the P2P
+     * device we may need to send from, wlan0 hosts the room. */
     static const struct {
         const char *name;
         int kind;
     } retype[] = {
+        {"wifi-aware0", MON_RETYPE_P2P0},
+        {"swlan0", MON_RETYPE_P2P0},
         {"p2p0", MON_RETYPE_P2P0},
         {"wlan0", MON_RETYPE_WLAN0},
     };
@@ -861,7 +866,19 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
         }
         int ifindex = sysfs_ifindex(retype[i].name);
         if (!ifindex) continue;
-        /* a type change usually requires the interface down */
+        int previousType = -1;
+        if (nl_get_interface_type(fd, family, ifindex, &previousType) || previousType == NL80211_IFTYPE_MONITOR) {
+            /* already a monitor: nothing to convert, and nothing will be restored */
+            if (previousType == NL80211_IFTYPE_MONITOR) {
+                setup->kind = -1; /* borrowed */
+                setup->ifindex = ifindex;
+                snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
+                printf("monitor: %s è già in modalità monitor, la uso così\n", setup->name);
+                return 0;
+            }
+            previousType = NL80211_IFTYPE_STATION;
+        }
+        /* a type change requires the interface down */
         iface_flags(retype[i].name, 0, IFF_UP);
         if ((error = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_MONITOR))) {
             printf("monitor: %s -> MONITOR rifiutato (%s)\n", retype[i].name, strerror(-error));
@@ -870,7 +887,7 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
         setup->kind = retype[i].kind;
         setup->ifindex = ifindex;
         snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
-        setup->originalType = NL80211_IFTYPE_STATION; /* what these were before the change */
+        setup->originalType = (unsigned) previousType; /* what to put back in teardown */
         printf("monitor: %s è ora in modalità monitor\n", setup->name);
         return 0;
     }
