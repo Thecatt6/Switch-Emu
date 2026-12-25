@@ -1,0 +1,46 @@
+/* LDN room hosting on the phone's Wi-Fi: our static hostapd, advertisement via
+ * nl80211 CMD_FRAME, authentication over ethernet-type 0x88b7 (AF_PACKET) and the
+ * UDP session on port 12345. Mirrors GB-Link's ldn_host.c (AGPL-3.0) with Linux
+ * primitives replacing esp_wifi. MPL-2.0 original code for the Linux-specific parts. */
+#ifndef LDNDROID_LDN_ROOM_H
+#define LDNDROID_LDN_ROOM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* FRLG Direct Corner values, from GB-Link pia_bridge.c. */
+#define LDN_FRLG_COMM_ID 0x01006fa0233f8000ULL
+#define LDN_FRLG_SCENE_ID 22287
+#define LDN_FRLG_APP_VERSION 88
+#define LDN_FRLG_MAX_MEMBERS 6
+
+typedef struct {
+    uint64_t communication_id;
+    uint16_t scene_id;
+    int channel;       /* 1, 6 or 11 */
+    int app_version;
+    int maximum;
+    const char *host_name;
+    const uint8_t *app_data;
+    int app_data_len;
+} ldn_room_config_t;
+
+/* Starts the room: hostapd, advertisement, auth listener, UDP socket. 0 ok.
+ * Requires the four prod.keys (kek/gen/master12) to be stored already. */
+int ldn_room_start(const ldn_room_config_t *cfg);
+void ldn_room_stop(void);
+int ldn_room_running(void);
+const char *ldn_room_ip(void);
+
+/* Events (member joined/left, errors) as one text line; UDP datagrams from room
+ * members. In serve mode these are wired to the mGBA link; standalone prints. */
+void ldn_room_set_event(void (*fn)(const char *line));
+void ldn_room_set_udp_in(void (*fn)(const uint8_t ip[4], const uint8_t *data, size_t len));
+/* A datagram the game wants on the air (from the serial LDN_UDP path). */
+int ldn_room_udp_out(const char *ipText, const uint8_t *data, size_t len);
+
+/* Loads keys from "name=32hex" lines (kek/gen/master00/master12) — the standalone
+ * test path. Never logs values. 0 ok. */
+int ldn_room_load_keys_file(const char *path);
+
+#endif

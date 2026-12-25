@@ -1,6 +1,7 @@
 /* ldndroid: derived from GB-Link/GB-Link-Switch-LDN firmware/common/ldn_wire.c (AGPL-3.0).
  * Adapted to the socket transport (transport.h); ESP-IDF hooks removed. Changes marked
  * with "ldndroid:" comments. */
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,20 @@
 
 /* ldndroid: the ESP32 firmware identifies the chip in the hello line; we are the phone. */
 #define LDND_TARGET "android"
+
+/* ldndroid: the room thread and the serial loop both emit frames — serialise them. */
+static pthread_mutex_t sWireLock = PTHREAD_MUTEX_INITIALIZER;
+static void wire_lock_init(void)
+{
+    static int done;
+    if (!done) {
+        pthread_mutexattr_t attribute;
+        pthread_mutexattr_init(&attribute);
+        pthread_mutexattr_settype(&attribute, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&sWireLock, &attribute);
+        done = 1;
+    }
+}
 
 #define MAX_FRAME 3200   /* the longest line is an advertisement dump, about 3.1 KB */
 static bool active;
@@ -33,10 +48,15 @@ static uint32_t get32(const uint8_t *p)
 static void put32(uint8_t *p, uint32_t n)
 { for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(n >> (8 * i)); }
 
+static void send_frame(uint8_t kind, const uint8_t *payload, size_t length);
+static void feed_frame(uint8_t value, void (*dispatch)(const char *));
+
 static void send_frame(uint8_t kind, const uint8_t *payload, size_t length)
 {
     static uint8_t frame[MAX_FRAME], encoded[MAX_FRAME + 32];
     if (length > MAX_FRAME - 16) return;
+    wire_lock_init();
+    pthread_mutex_lock(&sWireLock);
     frame[0] = 1; frame[1] = kind;
     put32(frame + 2, request); put32(frame + 6, session);
     frame[10] = length & 255; frame[11] = length >> 8;
@@ -53,6 +73,7 @@ static void send_frame(uint8_t kind, const uint8_t *payload, size_t length)
     }
     encoded[code_at] = code; encoded[out++] = 0;
     bridge_transport_write(encoded, out);
+    pthread_mutex_unlock(&sWireLock);
 }
 
 static void (*rfu_handler)(const uint8_t *, size_t);
@@ -61,13 +82,37 @@ void ldn_wire_set_rfu_handler(void (*handler)(const uint8_t *, size_t)) { rfu_ha
 
 void ldn_wire_send_rfu(const uint8_t *frame, size_t length)
 {
-    /* Unsolicited frame, request id 0. Call only from the wire-layer task
-       (send_frame uses static buffers). */
-    if (!active) return;
+    wire_lock_init();
+    pthread_mutex_lock(&sWireLock);
+    if (!active) {
+        pthread_mutex_unlock(&sWireLock);
+        return;
+    }
     const uint32_t saved = request;
     request = 0;
     send_frame(6, frame, length);
     request = saved;
+    pthread_mutex_unlock(&sWireLock);
+}
+
+/* ldndroid: a room-member datagram to the game (kind 5: IPv4 + payload, event). */
+void ldn_wire_send_udp(const uint8_t ip[4], const uint8_t *data, size_t length)
+{
+    wire_lock_init();
+    if (length > 1472) return;
+    uint8_t payload[4 + 1472];
+    memcpy(payload, ip, 4);
+    memcpy(payload + 4, data, length);
+    pthread_mutex_lock(&sWireLock);
+    if (!active) {
+        pthread_mutex_unlock(&sWireLock);
+        return;
+    }
+    const uint32_t saved = request;
+    request = 0;
+    send_frame(5, payload, 4 + length);
+    request = saved;
+    pthread_mutex_unlock(&sWireLock);
 }
 
 bool ldn_wire_active(void) { return active; }
@@ -77,20 +122,27 @@ void ldn_wire_session(uint32_t value) { session = value; }
  * frame an EVENT for the mGBA host, e.g. LDN_ROOM lines). */
 void ldn_wire_send_line(const char *format, ...)
 {
+    wire_lock_init();
     char line[600];
     va_list ap;
     va_start(ap, format);
     int n = vsnprintf(line, sizeof(line), format, ap);
     va_end(ap);
-    if (n < 0 || (size_t) n >= sizeof(line)) return;
+    pthread_mutex_lock(&sWireLock);
+    if (n < 0 || (size_t) n >= sizeof(line)) {
+        pthread_mutex_unlock(&sWireLock);
+        return;
+    }
     if (!active) {
         printf("%s\n", line);
+        pthread_mutex_unlock(&sWireLock);
         return;
     }
     const uint32_t saved = request;
     request = 0;
     ldn_wire_printf("%s\n", line);
     request = saved;
+    pthread_mutex_unlock(&sWireLock);
 }
 
 void ldn_wire_enable(void)
@@ -106,27 +158,33 @@ void ldn_wire_enable(void)
 
 int ldn_wire_printf(const char *format, ...)
 {
+    wire_lock_init();
+    pthread_mutex_lock(&sWireLock);
     va_list ap; va_start(ap, format);
-    if (!active) { int n = vprintf(format, ap); va_end(ap); return n; }
+    if (!active) { int n = vprintf(format, ap); va_end(ap); pthread_mutex_unlock(&sWireLock); return n; }
     static char line[MAX_FRAME - 16];
     int n = vsnprintf(line, sizeof(line), format, ap);
     va_end(ap);
-    if (n < 0 || (size_t) n >= sizeof(line)) return -1;
+    if (n < 0 || (size_t) n >= sizeof(line)) { pthread_mutex_unlock(&sWireLock); return -1; }
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
     if (!strncmp(line, "LDN_DATAGRAM ", 13)) {
         unsigned a, b, c, d; int offset = 0;
-        if (sscanf(line + 13, "%u.%u.%u.%u %n", &a, &b, &c, &d, &offset) != 4) return -1;
+        if (sscanf(line + 13, "%u.%u.%u.%u %n", &a, &b, &c, &d, &offset) != 4) {
+            pthread_mutex_unlock(&sWireLock);
+            return -1;
+        }
         static uint8_t data[1476];
         data[0] = a; data[1] = b; data[2] = c; data[3] = d;
         const char *hex = line + 13 + offset;
         size_t count = strlen(hex) / 2;
-        if (count > 1472) return -1;
+        if (count > 1472) { pthread_mutex_unlock(&sWireLock); return -1; }
         for (size_t i = 0; i < count; ++i) {
             char value[3] = {hex[2 * i], hex[2 * i + 1], 0};
             data[4 + i] = (uint8_t)strtoul(value, NULL, 16);
         }
         send_frame(5, data, count + 4);
     } else send_frame(request ? 2 : 3, (uint8_t *)line, n);
+    pthread_mutex_unlock(&sWireLock);
     return n;
 }
 
@@ -135,6 +193,14 @@ static uint32_t s_bad_frames;
 uint32_t ldn_wire_bad_frames(void) { return s_bad_frames; }
 
 void ldn_wire_feed(uint8_t value, void (*dispatch)(const char *))
+{
+    wire_lock_init();
+    pthread_mutex_lock(&sWireLock);
+    feed_frame(value, dispatch);
+    pthread_mutex_unlock(&sWireLock);
+}
+
+static void feed_frame(uint8_t value, void (*dispatch)(const char *))
 {
     if (value) {
         if (used < sizeof(input)) input[used++] = value; else overflow = true;

@@ -34,6 +34,11 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
  * is disabled for the test and re-enabled afterwards. 0 = AP-ENABLED seen. */
 int wifi_ap_test(unsigned seconds);
 
+/* M3b: transmit one raw 802.11 management frame from the interface (nl80211 CMD_FRAME).
+ * Used for the room's advertisement action frames. freq 0 = current channel.
+ * 0 = sent. */
+int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq);
+
 /* Number of networks seen in the last scan (diagnostic). */
 int wifi_last_scan_networks(void);
 

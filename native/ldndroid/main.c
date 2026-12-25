@@ -2,6 +2,7 @@
  *
  *   ldndroid probe                radio/system capability report (also useful on a PC)
  *   ldndroid serve [--port N]     the GB-Link serial protocol over TCP loopback for the app
+ *   ldndroid host                 host the room standalone (test path, prints events)
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -13,12 +14,63 @@
 #include <unistd.h>
 
 #include "dispatch.h"
+#include "ldn_keys.h"
+#include "ldn_room.h"
 #include "ldn_wire.h"
 #include "transport.h"
 #include "wifi.h"
 #include "wifi_probe.h"
 
 #define DEFAULT_PORT 54242
+
+/* Serve mode: room events reach the game as wire events; datagrams as kind-5 frames. */
+static void room_event_to_wire(const char *line) { ldn_wire_send_line("%s", line); }
+
+static void room_udp_to_wire(const uint8_t ip[4], const uint8_t *data, size_t len)
+{
+    ldn_wire_send_udp(ip, data, len);
+}
+
+static int host_standalone(int argc, char **argv)
+{
+    int channel = 6;
+    const char *name = "LDNDROID", *keysPath = "/data/local/tmp/ldn.keys";
+    for (int i = 2; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--channel")) channel = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--name")) name = argv[i + 1];
+        else if (!strcmp(argv[i], "--keys")) keysPath = argv[i + 1];
+    }
+    if (access(keysPath, R_OK) == 0) ldn_room_load_keys_file(keysPath);
+    int kek, gen, m00, m12;
+    ldn_keys_status(&kek, &gen, &m00, &m12);
+    if (!kek || !gen || !m12) {
+        fprintf(stderr,
+                "ldndroid host: chiavi LDN assenti (kek=%d gen=%d master12=%d).\n"
+                "  con prod.keys: crea %s con righe  kek=<32hex>  gen=<32hex>  master12=<32hex>\n"
+                "  senza chiavi parte comunque (beacon non decodificabili dalla Switch).\n",
+                kek, gen, m12, keysPath);
+    }
+    signal(SIGPIPE, SIG_IGN);
+    ldn_room_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.communication_id = LDN_FRLG_COMM_ID;
+    cfg.scene_id = LDN_FRLG_SCENE_ID;
+    cfg.channel = channel;
+    cfg.app_version = LDN_FRLG_APP_VERSION;
+    cfg.maximum = LDN_FRLG_MAX_MEMBERS;
+    cfg.host_name = name;
+    int error = ldn_room_start(&cfg);
+    if (error) {
+        fprintf(stderr, "ldndroid host: stanza non avviata (%s)\n", strerror(-error));
+        return 1;
+    }
+    fprintf(stderr,
+            "ldndroid: stanza attiva (ch %d, %s). La rete nascosta con SSID esadecimale e'\n"
+            "all'aria; Ctrl+C per fermare.\n", channel, ldn_room_ip());
+    for (;;) pause();
+    ldn_room_stop();
+    return 0;
+}
 
 static int serve(int port)
 {
@@ -51,6 +103,8 @@ static int serve(int port)
         /* The firmware greets a new host connection with the hello frame; the app counts on
          * it after opening the link. */
         ldn_wire_enable();
+        ldn_room_set_event(room_event_to_wire);
+        ldn_room_set_udp_in(room_udp_to_wire);
         static uint8_t buffer[4096];
         ssize_t got;
         while ((got = read(client, buffer, sizeof(buffer))) > 0) {
@@ -72,6 +126,9 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "aptest")) {
         return wifi_ap_test(12);
     }
+    if (argc >= 2 && !strcmp(argv[1], "host")) {
+        return host_standalone(argc, argv);
+    }
     if (argc >= 2 && !strcmp(argv[1], "serve")) {
         int port = DEFAULT_PORT;
         for (int i = 2; i + 1 < argc; i += 2) {
@@ -82,6 +139,8 @@ int main(int argc, char **argv)
         }
         return serve(port);
     }
-    fprintf(stderr, "uso: ldndroid probe | ldndroid aptest | ldndroid serve [--port N]\n");
+    fprintf(stderr,
+            "uso: ldndroid probe | ldndroid aptest | ldndroid host [--channel N] [--name X]\n"
+            "            [--keys FILE] | ldndroid serve [--port N]\n");
     return 2;
 }

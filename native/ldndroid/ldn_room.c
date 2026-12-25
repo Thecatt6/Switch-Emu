@@ -1,0 +1,674 @@
+#include "ldn_room.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netpacket/packet.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "ldn_keys.h"
+#include "wifi.h"
+
+#define PIA_PORT 12345
+#define HOSTAPD_CONF "/data/local/tmp/ldn-hostapd.conf"
+#define HOSTAPD_LOG "/data/local/tmp/ldn-hostapd.log"
+#define ASSOC_TIMEOUT_MS 15000
+#define ADVERT_MS 100
+
+static const uint8_t kBroadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+typedef struct {
+    uint8_t mac[6];
+    char ip[16];
+    char name[33];
+    uint8_t index;
+    uint8_t platform;
+    int authenticated;
+    long assocMs;
+} RoomMember;
+
+static struct {
+    int running;
+    pthread_t thread;
+    pid_t hostapdPid;
+    int udpFd, pktFd;
+    uint8_t apMac[6], ssid[16], id[32], random[16], ccmpKey[16], device[8];
+    uint64_t challenge;
+    int channel, appVersion, maximum, subnet;
+    char ip[16], hostName[33];
+    uint32_t advNonce;
+    uint8_t adv[1536];
+    size_t advLen;
+    uint8_t appData[LDN_MAX_APP_DATA];
+    int appDataLen;
+    ldn_network_t net;      /* rebuilt on membership changes */
+    RoomMember members[LDN_MAX_MEMBERS];
+    int memberCount;
+    void (*onEvent)(const char *);
+    void (*onUdpIn)(const uint8_t ip[4], const uint8_t *data, size_t len);
+} room;
+
+/* ---------------- helpers ---------------- */
+
+static long nowMs(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void emit(const char *fmt, ...)
+{
+    char line[600];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    if (room.onEvent) room.onEvent(line);
+    else printf("%s\n", line);
+}
+
+static int macText(const char *path, uint8_t out[6])
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    unsigned b[6];
+    int ok = fscanf(f, "%02x:%02x:%02x:%02x:%02x:%02x",
+                    &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6;
+    fclose(f);
+    if (ok)
+        for (int i = 0; i < 6; ++i) out[i] = (uint8_t)b[i];
+    return ok;
+}
+
+static int rand_bytes(uint8_t *out, size_t n)
+{
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return -1;
+    size_t got = fread(out, 1, n, f);
+    fclose(f);
+    return got == n ? 0 : -1;
+}
+
+static uint16_t rand16(void)
+{
+    uint8_t b[2];
+    if (rand_bytes(b, 2)) return (uint16_t)(nowMs() & 0xffff);
+    return (uint16_t)((b[0] << 8) | b[1]);
+}
+
+static void hex16(const uint8_t in[16], char out[33])
+{
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 16; ++i) {
+        out[2 * i] = hex[in[i] >> 4];
+        out[2 * i + 1] = hex[in[i] & 15];
+    }
+    out[32] = 0;
+}
+
+static void wb64(uint8_t *p, uint64_t v)
+{
+    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (56 - 8 * i));
+}
+
+static int run_cmd(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static int run_cmd(const char *fmt, ...)
+{
+    char cmd[512];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(cmd, sizeof(cmd), fmt, args);
+    va_end(args);
+    return system(cmd);
+}
+
+/* Rebuild the advertised network (host = member 0, then authenticated members). */
+static void rebuild_net(void)
+{
+    ldn_network_t *n = &room.net;
+    memset(n, 0, sizeof(*n));
+    n->protocol = 3;
+    n->version = 4;
+    n->channel = room.channel;
+    n->security = 1;
+    n->policy = 0;
+    n->app_version = room.appVersion;
+    n->maximum = room.maximum;
+    n->challenge = room.challenge;
+    memcpy(n->id, room.id, 32);
+    memcpy(n->ssid, room.ssid, 16);
+    memcpy(n->random, room.random, 16);
+    memcpy(n->host, room.apMac, 6);
+    /* the id carries the communication id big-endian in its first 8 bytes */
+    n->communication_id = 0;
+    for (int i = 0; i < 8; ++i) n->communication_id = (n->communication_id << 8) | room.id[i];
+    if (room.appDataLen > 0) memcpy(n->app_data, room.appData, (size_t)room.appDataLen);
+    n->app_data_len = room.appDataLen;
+    ldn_member_t *h = &n->members[0];
+    memcpy(h->mac, room.apMac, 6);
+    snprintf(h->ip, sizeof(h->ip), "%s", room.ip);
+    snprintf(h->name, sizeof(h->name), "%s", room.hostName);
+    h->index = 0;
+    h->platform = 0;
+    n->member_count = 1;
+    for (int i = 0; i < room.memberCount; ++i) {
+        if (!room.members[i].authenticated) continue;
+        ldn_member_t *m = &n->members[n->member_count++];
+        memcpy(m->mac, room.members[i].mac, 6);
+        snprintf(m->ip, sizeof(m->ip), "%s", room.members[i].ip);
+        snprintf(m->name, sizeof(m->name), "%s", room.members[i].name);
+        m->index = room.members[i].index;
+        m->platform = room.members[i].platform;
+    }
+}
+
+static void reencode(void)
+{
+    rebuild_net();
+    uint8_t nonce4[4];
+    ++room.advNonce;
+    nonce4[0] = (uint8_t)(room.advNonce >> 24);
+    nonce4[1] = (uint8_t)(room.advNonce >> 16);
+    nonce4[2] = (uint8_t)(room.advNonce >> 8);
+    nonce4[3] = (uint8_t)room.advNonce;
+    static uint8_t work[1536];
+    int n = ldn_advert_encode(&room.net, nonce4, room.adv, sizeof(room.adv), work, sizeof(work));
+    room.advLen = n > 0 ? (size_t)n : 0;
+}
+
+/* ---------------- hostapd ---------------- */
+
+static const char *find_hostapd(void)
+{
+    static const char *candidates[] = {"/data/local/tmp/ldndroid-hostapd", "/data/local/tmp/hostapd",
+                                       NULL};
+    for (int i = 0; candidates[i]; ++i)
+        if (access(candidates[i], X_OK) == 0) return candidates[i];
+    return NULL;
+}
+
+static int write_hostapd_config(void)
+{
+    char ssidHex[33];
+    hex16(room.ssid, ssidHex);
+    char keyHex[33];
+    hex16(room.ccmpKey, keyHex);
+    FILE *conf = fopen(HOSTAPD_CONF, "w");
+    if (!conf) return -errno;
+    fprintf(conf, "interface=wlan0\n");
+    fprintf(conf, "driver=nl80211\n");
+    fprintf(conf, "ssid=%s\n", ssidHex);
+    fprintf(conf, "channel=%d\n", room.channel);
+    fprintf(conf, "hw_mode=g\n");
+    fprintf(conf, "auth_algs=1\n");
+    fprintf(conf, "wpa=2\n");
+    fprintf(conf, "wpa_key_mgmt=WPA-PSK\n");
+    fprintf(conf, "rsn_pairwise=CCMP\n");
+    fprintf(conf, "wpa_psk=%s\n", keyHex);
+    fprintf(conf, "ignore_broadcast_ssid=1\n"); /* hidden, as a Switch's room */
+    fprintf(conf, "beacon_int=100\n");
+    fprintf(conf, "ieee80211n=0\n");            /* 802.11b/g, no HT elements */
+    fprintf(conf, "wmm_enabled=0\n");
+    fclose(conf);
+    return 0;
+}
+
+static int launch_hostapd(void)
+{
+    const char *bin = find_hostapd();
+    if (!bin) {
+        emit("LDN_ROOM_ERROR NO_HOSTAPD");
+        return -ENOENT;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int log = open(HOSTAPD_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+            close(log);
+        }
+        setenv("LD_LIBRARY_PATH", "/vendor/lib64:/vendor/lib64/hw", 1);
+        execl(bin, "hostapd", "-dd", HOSTAPD_CONF, (char *) NULL);
+        _exit(127);
+    }
+    if (pid < 0) return -errno;
+    room.hostapdPid = pid;
+    FILE *old = fopen(HOSTAPD_LOG, "r");
+    long before = 0;
+    if (old) {
+        fseek(old, 0, SEEK_END);
+        before = ftell(old);
+        fclose(old);
+    }
+    for (int i = 0; i < 150; ++i) {
+        usleep(100 * 1000);
+        if (kill(pid, 0) != 0) return -EIO; /* died early; the log tells why */
+        FILE *f = fopen(HOSTAPD_LOG, "r");
+        if (!f) continue;
+        fseek(f, before, SEEK_SET);
+        char line[512];
+        while (fgets(line, sizeof(line), f))
+            if (strstr(line, "AP-ENABLED")) {
+                fclose(f);
+                return 0;
+            }
+        fclose(f);
+    }
+    return -ETIMEDOUT;
+}
+
+/* ---------------- sockets ---------------- */
+
+static int open_udp(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(PIA_PORT);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
+static int open_packet(void)
+{
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (fd < 0) return -1;
+    int ifindex = (int) if_nametoindex("wlan0");
+    if (!ifindex) {
+        close(fd);
+        return -1;
+    }
+    struct sockaddr_ll bindTo;
+    memset(&bindTo, 0, sizeof(bindTo));
+    bindTo.sll_family = AF_PACKET;
+    bindTo.sll_protocol = htons(ETH_P_ALL);
+    bindTo.sll_ifindex = ifindex;
+    if (bind(fd, (struct sockaddr *) &bindTo, sizeof(bindTo)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
+static int send_eth(const uint8_t dst[6], uint16_t ethertype, const uint8_t *body, size_t len)
+{
+    if (room.pktFd < 0) return -1;
+    uint8_t frame[14 + 1024];
+    if (14 + len > sizeof(frame)) return -1;
+    memcpy(frame, dst, 6);
+    memcpy(frame + 6, room.apMac, 6);
+    frame[12] = (uint8_t)(ethertype >> 8);
+    frame[13] = (uint8_t)ethertype;
+    memcpy(frame + 14, body, len);
+    struct sockaddr_ll to;
+    memset(&to, 0, sizeof(to));
+    to.sll_family = AF_PACKET;
+    to.sll_protocol = htons(ethertype);
+    to.sll_ifindex = (int) if_nametoindex("wlan0");
+    to.sll_halen = 6;
+    memcpy(to.sll_addr, dst, 6);
+    ssize_t sent = sendto(room.pktFd, frame, 14 + len, 0, (struct sockaddr *) &to, sizeof(to));
+    return sent == (ssize_t)(14 + len) ? 0 : -1;
+}
+
+/* Teach the station where the room host is (same as GB-Link's probe_arp). */
+static void probe_arp(const RoomMember *m)
+{
+    unsigned a, b, c, d;
+    if (sscanf(room.ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return;
+    uint8_t ourIp[4] = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d};
+    if (sscanf(m->ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return;
+    uint8_t theirIp[4] = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d};
+    uint8_t arp[28] = {0};
+    arp[1] = 1;               /* request */
+    arp[2] = 0x08; arp[3] = 0x00;
+    arp[4] = 6; arp[5] = 4;
+    arp[7] = 1;
+    memcpy(arp + 8, room.apMac, 6);
+    memcpy(arp + 14, ourIp, 4);
+    memcpy(arp + 24, theirIp, 4);
+    send_eth(m->mac, 0x0806, arp, sizeof(arp));
+}
+
+/* ---------------- membership ---------------- */
+
+static int find_station(const uint8_t mac[6])
+{
+    for (int i = 0; i < room.memberCount; ++i)
+        if (!memcmp(room.members[i].mac, mac, 6)) return i;
+    return -1;
+}
+
+static void remove_member(int slot)
+{
+    RoomMember m = room.members[slot];
+    for (int i = slot; i < room.memberCount - 1; ++i) room.members[i] = room.members[i + 1];
+    --room.memberCount;
+    if (m.authenticated) {
+        run_cmd("ip neigh del %s dev wlan0 2>/dev/null", m.ip);
+        reencode();
+        emit("LDN_ROOM member left name=%s ip=%s", m.name, m.ip);
+    }
+}
+
+static void on_associated(const uint8_t mac[6])
+{
+    int slot = find_station(mac);
+    if (slot >= 0) {
+        room.members[slot].assocMs = nowMs();
+        return;
+    }
+    int index = -1;
+    for (int i = 0; i < room.maximum; ++i) {
+        int taken = 0;
+        for (int j = 0; j < room.memberCount; ++j) taken |= room.members[j].index == i;
+        if (!taken) { index = i; break; }
+    }
+    if (index < 0 || room.memberCount >= LDN_MAX_MEMBERS) {
+        emit("LDN_ROOM_ERROR ROOM_FULL");
+        return;
+    }
+    RoomMember *m = &room.members[room.memberCount++];
+    memset(m, 0, sizeof(*m));
+    memcpy(m->mac, mac, 6);
+    m->index = (uint8_t)index;
+    snprintf(m->ip, sizeof(m->ip), "169.254.%u.%u", (unsigned)(room.subnet & 255),
+             (unsigned)((index + 1) & 255));
+    m->assocMs = nowMs();
+    /* static neighbour so our datagrams flow without ARP negotiation */
+    run_cmd("ip neigh replace %s lladdr %02x%02x%02x%02x%02x%02x dev wlan0 nud permanent",
+            m->ip, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+static void handle_auth_frame(const uint8_t *src, const uint8_t *body, size_t len)
+{
+    /* association and auth arrive back-to-back; register the station on its first
+     * auth frame (a station that never authenticates is dropped by the timeout) */
+    if (find_station(src) < 0) on_associated(src);
+    int slot = find_station(src);
+    if (slot < 0) return;
+    ldn_host_request_t req;
+    static uint8_t work[1536];
+    if (!ldn_host_parse_request(&room.net, body, len, &req, work, sizeof(work))) {
+        emit("LDN_ROOM auth request from station failed to parse");
+        return;
+    }
+    emit("LDN_ROOM auth request name=%s app=%u platform=%u", req.name,
+         (unsigned) req.app_version, (unsigned) req.platform);
+    static uint8_t response[1024];
+    int len2 = ldn_host_build_response(&room.net, &req, room.device, 0, response, sizeof(response),
+                                       work, sizeof(work));
+    if (len2 < 0) return;
+    send_eth(src, 0x88b7, response, (size_t)len2);
+    RoomMember *m = &room.members[slot];
+    if (!m->authenticated) {
+        m->authenticated = 1;
+        m->platform = req.platform;
+        snprintf(m->name, sizeof(m->name), "%s", req.name);
+        probe_arp(m);
+        reencode();
+        emit("LDN_ROOM member joined index=%d ip=%s name=%s", m->index, m->ip, m->name);
+    }
+}
+
+/* ---------------- the room loop ---------------- */
+
+static void send_advertisement(void)
+{
+    if (!room.advLen) return;
+    uint8_t frame[24 + sizeof(room.adv)];
+    frame[0] = 0xd0;                     /* management, action */
+    frame[1] = 0x00;
+    frame[2] = frame[3] = 0;
+    memcpy(frame + 4, kBroadcast, 6);
+    memcpy(frame + 10, room.apMac, 6);
+    memcpy(frame + 16, kBroadcast, 6);
+    memcpy(frame + 24, room.adv, room.advLen);
+    wifi_send_frame(frame, 24 + room.advLen, 0);
+}
+
+static void *room_loop(void *arg)
+{
+    (void) arg;
+    long lastAdv = nowMs();
+    while (room.running) {
+        struct pollfd fds[2] = {{room.pktFd, POLLIN, 0}, {room.udpFd, POLLIN, 0}};
+        int n = poll(fds, 2, 50);
+        long now = nowMs();
+        if (n > 0) {
+            if (fds[0].revents & POLLIN) {
+                uint8_t frame[1600];
+                ssize_t got = read(room.pktFd, frame, sizeof(frame));
+                if (got >= 16 && frame[12] == 0x88 && frame[13] == 0xb7 &&
+                    (!memcmp(frame, room.apMac, 6) || !memcmp(frame, kBroadcast, 6)))
+                    handle_auth_frame(frame + 6, frame + 14, (size_t)got - 14);
+            }
+            if (fds[1].revents & POLLIN) {
+                uint8_t data[2048];
+                struct sockaddr_in source;
+                socklen_t size = sizeof(source);
+                ssize_t got = recvfrom(room.udpFd, data, sizeof(data), 0,
+                                       (struct sockaddr *) &source, &size);
+                if (got > 0 && ntohs(source.sin_port) == PIA_PORT) {
+                    uint32_t addr = ntohl(source.sin_addr.s_addr);
+                    if ((addr >> 8 & 0xff) == (uint32_t) room.subnet && (addr >> 24) == 169 &&
+                        (addr >> 16 & 0xff) == 254) {
+                        uint8_t ip[4] = {(uint8_t)(addr >> 24), (uint8_t)(addr >> 16),
+                                         (uint8_t)(addr >> 8), (uint8_t)addr};
+                        if (room.onUdpIn) room.onUdpIn(ip, data, (size_t)got);
+                    }
+                }
+            }
+        }
+        /* stations that never authenticated leave after the timeout */
+        for (int i = 0; i < room.memberCount;) {
+            if (!room.members[i].authenticated && now - room.members[i].assocMs > ASSOC_TIMEOUT_MS)
+                remove_member(i);
+            else ++i;
+        }
+        if (now - lastAdv >= ADVERT_MS) {
+            lastAdv = now;
+            send_advertisement();
+        }
+    }
+    return NULL;
+}
+
+/* ---------------- start / stop ---------------- */
+
+int ldn_room_start(const ldn_room_config_t *cfg)
+{
+    if (room.running) return -EALREADY;
+    if (!cfg || cfg->channel < 1 || cfg->channel > 13) return -EINVAL;
+    if (!ldn_keys_supports(3)) {
+        emit("LDN_ROOM_ERROR NO_KEYS");
+        return -EACCES;
+    }
+    memset(&room, 0, sizeof(room));
+    room.onEvent = NULL;
+    room.channel = cfg->channel;
+    room.appVersion = cfg->app_version ? cfg->app_version : LDN_FRLG_APP_VERSION;
+    room.maximum = cfg->maximum ? cfg->maximum : LDN_FRLG_MAX_MEMBERS;
+    if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
+    snprintf(room.hostName, sizeof(room.hostName), "%s",
+             cfg->host_name ? cfg->host_name : "LDNDROID");
+    if (cfg->app_data_len > 0 && cfg->app_data_len <= LDN_MAX_APP_DATA) {
+        memcpy(room.appData, cfg->app_data, (size_t)cfg->app_data_len);
+        room.appDataLen = cfg->app_data_len;
+    }
+
+    /* room identity, fixed for its life */
+    rand_bytes(room.ssid, 16);
+    rand_bytes(room.random, 16);
+    rand_bytes(room.device, 8);
+    room.challenge = ((uint64_t) rand16() << 48) | ((uint64_t) rand16() << 32) |
+                     ((uint64_t) rand16() << 16) | rand16();
+    room.advNonce = rand16();
+    wb64(room.id, cfg->communication_id);
+    room.id[10] = (uint8_t)(cfg->scene_id >> 8);
+    room.id[11] = (uint8_t)cfg->scene_id;
+    memcpy(room.id + 16, room.ssid, 16);
+    room.subnet = 1 + (rand16() % 254);
+    snprintf(room.ip, sizeof(room.ip), "169.254.%u.1", (unsigned) room.subnet);
+
+    ldn_network_t derive;
+    memset(&derive, 0, sizeof(derive));
+    derive.protocol = 3;
+    memcpy(derive.random, room.random, 16);
+    if (!ldn_keys_network(&derive, room.ccmpKey)) {
+        emit("LDN_ROOM_ERROR KEY_DERIVE");
+        return -EACCES;
+    }
+
+    if (!macText("/sys/class/net/wlan0/address", room.apMac)) {
+        emit("LDN_ROOM_ERROR NO_IFACE");
+        return -ENODEV;
+    }
+
+    /* radio: framework off, no monitor residue, our AP up */
+    run_cmd("svc wifi disable");
+    usleep(400 * 1000);
+    run_cmd("iw dev p2p0 set type managed 2>/dev/null; ip link set p2p0 down 2>/dev/null");
+    run_cmd("ip link set wlan0 down; ip link set wlan0 up");
+    int error = write_hostapd_config();
+    if (error) return error;
+    error = launch_hostapd();
+    if (error) {
+        emit("LDN_ROOM_ERROR HOSTAPD %s", strerror(-error));
+        run_cmd("svc wifi enable");
+        return error;
+    }
+    emit("LDN_ROOM ap enabled ch=%d ip=%s", room.channel, room.ip);
+    run_cmd("ip addr add %s/24 dev wlan0 2>/dev/null", room.ip);
+
+    room.udpFd = open_udp();
+    room.pktFd = open_packet();
+    if (room.udpFd < 0 || room.pktFd < 0) {
+        emit("LDN_ROOM_ERROR SOCKETS");
+        if (room.hostapdPid) kill(room.hostapdPid, SIGTERM);
+        run_cmd("svc wifi enable");
+        return -EIO;
+    }
+
+    rebuild_net();
+    reencode();
+    room.running = 1;
+    if (pthread_create(&room.thread, NULL, room_loop, NULL) != 0) {
+        room.running = 0;
+        kill(room.hostapdPid, SIGTERM);
+        run_cmd("svc wifi enable");
+        return -EIO;
+    }
+    emit("LDN_ROOM started");
+    return 0;
+}
+
+void ldn_room_stop(void)
+{
+    if (!room.running) return;
+    room.running = 0;
+    pthread_join(room.thread, NULL);
+    if (room.hostapdPid > 0) {
+        kill(room.hostapdPid, SIGTERM);
+        waitpid(room.hostapdPid, NULL, 0);
+        room.hostapdPid = -1;
+    }
+    if (room.udpFd >= 0) close(room.udpFd);
+    if (room.pktFd >= 0) close(room.pktFd);
+    room.udpFd = room.pktFd = -1;
+    run_cmd("svc wifi enable");
+    emit("LDN_ROOM stopped");
+}
+
+int ldn_room_running(void) { return room.running; }
+
+const char *ldn_room_ip(void) { return room.ip; }
+
+void ldn_room_set_event(void (*fn)(const char *)) { room.onEvent = fn; }
+
+void ldn_room_set_udp_in(void (*fn)(const uint8_t ip[4], const uint8_t *data, size_t len))
+{
+    room.onUdpIn = fn;
+}
+
+int ldn_room_udp_out(const char *ipText, const uint8_t *data, size_t len)
+{
+    if (!room.running || room.udpFd < 0 || len > 1472) return -1;
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(PIA_PORT);
+    if (!inet_aton(ipText, &to.sin_addr)) return -1;
+    uint32_t addr = ntohl(to.sin_addr.s_addr);
+    if ((addr >> 24) != 169 || (addr >> 16 & 0xff) != 254 ||
+        (addr >> 8 & 0xff) != (uint32_t) room.subnet)
+        return -1;
+    return sendto(room.udpFd, data, len, 0, (struct sockaddr *) &to, sizeof(to)) == (ssize_t)len
+               ? 0
+               : -1;
+}
+
+int ldn_room_load_keys_file(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -errno;
+    char line[128];
+    int error = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *end = strpbrk(line, "\r\n");
+        if (end) *end = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *name = line, *hex = eq + 1;
+        if (strlen(hex) != 32) continue;
+        static const char *digits = "0123456789abcdef";
+        uint8_t value[16];
+        int ok = 1;
+        for (int i = 0; i < 16; ++i) {
+            int hi = -1, lo = -1;
+            for (int d = 0; d < 16; ++d) {
+                if (hex[2 * i] == digits[d] || hex[2 * i] == (char)(digits[d] - 32)) hi = d;
+                if (hex[2 * i + 1] == digits[d] || hex[2 * i + 1] == (char)(digits[d] - 32)) lo = d;
+            }
+            if (hi < 0 || lo < 0) { ok = 0; break; }
+            value[i] = (uint8_t)(hi << 4 | lo);
+        }
+        if (!ok) continue;
+        if (!strcmp(name, "kek")) ldn_keys_store("aes_kek_generation_source", value);
+        else if (!strcmp(name, "gen")) ldn_keys_store("aes_key_generation_source", value);
+        else if (!strcmp(name, "master00")) ldn_keys_store("master_key_00", value);
+        else if (!strcmp(name, "master12")) ldn_keys_store("master_key_12", value);
+    }
+    fclose(f);
+    return error;
+}

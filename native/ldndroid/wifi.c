@@ -103,7 +103,7 @@ static int nl_command(int fd, int family, int cmd, uint8_t *extra, size_t extraL
     struct {
         struct nlmsghdr nh;
         struct genlmsghdr gh;
-        uint8_t attrs[512];
+        uint8_t attrs[1500];
     } request;
     memset(&request, 0, sizeof(request));
     if (extraLength > sizeof(request.attrs)) return -EINVAL;
@@ -114,16 +114,19 @@ static int nl_command(int fd, int family, int cmd, uint8_t *extra, size_t extraL
     request.gh.cmd = cmd;
     request.gh.version = 1;
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
-    static char buffer[4096];
-    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-    if (got < 0) return -errno;
-    struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
-    if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
-    if (nh->nlmsg_type == NLMSG_ERROR) {
-        const struct nlmsgerr *err = NLMSG_DATA(nh);
-        int code = err->error;
-        if (!code) return 0;
-        return code < 0 ? code : -code; /* already negative from the kernel; keep it so */
+    /* the ACK may follow other messages (multicast events) — look for NLMSG_ERROR */
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        static char buffer[4096];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got < 0) return -errno;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        if (!NLMSG_OK(nh, (unsigned) got)) return -EIO;
+        if (nh->nlmsg_type == NLMSG_ERROR) {
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            int code = err->error;
+            if (!code) return 0;
+            return code < 0 ? code : -code; /* already negative from the kernel; keep it so */
+        }
     }
     return 0;
 }
@@ -134,6 +137,42 @@ static void put_attr_u32(uint8_t *out, size_t *offset, int type, uint32_t value)
     memcpy(out + *offset, &header, sizeof(header));
     memcpy(out + *offset + NLA_HDRLEN, &value, 4);
     *offset += NLA_ALIGN(header.nla_len);
+}
+
+static void put_attr_buf(uint8_t *out, size_t *offset, int type, const void *data, size_t len)
+{
+    struct nlattr header = {(unsigned short) (NLA_HDRLEN + len), (unsigned short) type};
+    memcpy(out + *offset, &header, sizeof(header));
+    memcpy(out + *offset + NLA_HDRLEN, data, len);
+    *offset += NLA_ALIGN(header.nla_len);
+}
+
+/* CMD_FRAME: transmit a raw management frame (advertisement action frames). The AP
+ * interface transmits it on its current channel; CMD_FRAME is the same path hostapd
+ * uses for off-channel replies (driver-advertised "driver-based off-channel TX"). */
+int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)
+{
+    if (len > 1200) return -EINVAL;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int ifindex = wlan_ifindex();
+    if (!ifindex) {
+        close(fd);
+        return -ENODEV;
+    }
+    uint8_t attrs[1400];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (freq) put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, freq);
+    put_attr_buf(attrs, &offset, NL80211_ATTR_FRAME, frame, len);
+    int error = nl_command(fd, family, NL80211_CMD_FRAME, attrs, offset);
+    close(fd);
+    return error;
 }
 
 /* A scan trigger: ifindex + one empty SSID (broadcast probe) — the shape `iw dev wlan0 scan`

@@ -31,6 +31,8 @@ uint32_t ldn_wire_bad_frames(void);
 /* Binary RFU1 adapter frames, framed like UDP datagrams (kinds 4/5).
    Kind 6 to the host, kind 7 from it. */
 void ldn_wire_send_rfu(const uint8_t *frame, size_t length);
+/* ldndroid: one UDP datagram from a room member to the game (kind 5: IPv4 + payload). */
+void ldn_wire_send_udp(const uint8_t ip[4], const uint8_t *data, size_t length);
 /* ldndroid: one text line as an EVENT frame (request id 0), e.g. LDN_ROOM reports. */
 void ldn_wire_send_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void ldn_wire_set_rfu_handler(void (*handler)(const uint8_t *frame, size_t length));

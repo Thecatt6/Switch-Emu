@@ -15,7 +15,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC="$HERE/../native/ldndroid"
 APP="$HERE/../android/app"
 
-SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c"
+SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c ldn_room.c"
 
 host_build() {
     mkdir -p "$SRC/bin/host"

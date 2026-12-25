@@ -9,6 +9,8 @@
 #include <errno.h>
 
 #include "ldn_wire.h"
+#include "ldn_keys.h"
+#include "ldn_room.h"
 #include "wifi.h"
 
 /* ldndroid: the firmware keeps keys in NVS; we keep them in memory for the daemon's lifetime
@@ -78,6 +80,11 @@ static void handle_key(const char *line)
         value[i] = (uint8_t) (hi << 4 | lo);
     }
     memcpy(sKeys[slot], value, 16);
+    /* ldndroid: the same values feed the LDN key ladder (M4). */
+    static const char *const kLadderNames[LDND_KEY_SLOTS] = {"aes_kek_generation_source",
+                                                            "aes_key_generation_source",
+                                                            "master_key_00", "master_key_12"};
+    ldn_keys_store(kLadderNames[slot], value);
     ldn_wire_printf("LDN_KEY_OK %s\n", name);
 }
 
@@ -143,17 +150,53 @@ void ldnd_dispatch(const char *line)
         return;
     }
     if (!strcmp(line, "LDN_BRIDGE_START")) {
-        /* M3: the room session (join the Switch's, or host one). Not yet: scan still works. */
-        ldn_wire_printf("LDN_ERROR BRIDGE_M3_PENDING\n");
+        /* M3b: host the room on the phone's Wi-Fi (Switch joins). FRLG Direct Corner
+         * identity by default; the session app_data refines it (M5). */
+        ldn_room_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.communication_id = LDN_FRLG_COMM_ID;
+        cfg.scene_id = LDN_FRLG_SCENE_ID;
+        cfg.channel = 6;
+        cfg.app_version = LDN_FRLG_APP_VERSION;
+        cfg.maximum = LDN_FRLG_MAX_MEMBERS;
+        cfg.host_name = "LDNDROID";
+        int error = ldn_room_start(&cfg);
+        if (error) ldn_wire_printf("LDN_ERROR ROOM %s\n", strerror(-error));
+        else ldn_wire_printf("LDN_BRIDGE_STARTED\n");
         return;
     }
     if (!strncmp(line, "LDN_CONFIG ", 11)) {
-        /* M3: host a room (AP + advertisement). */
+        /* M5: host-room overrides (communication id, channel…). */
         ldn_wire_printf("LDN_ERROR NOT_IMPLEMENTED\n");
         return;
     }
+    if (!strncmp(line, "LDN_UDP ", 8)) {
+        /* The game's datagram for the room (kind-4 frames land here as text, like the
+         * firmware's control link). The room sends it; errors report like the firmware. */
+        char address[16];
+        int used = 0;
+        if (sscanf(line + 8, "%15s %n", address, &used) != 1) {
+            ldn_wire_printf("LDN_UDP_ERROR %d\n", -EINVAL);
+            return;
+        }
+        static uint8_t data[1472];
+        size_t count = 0;
+        const char *hex = line + 8 + used;
+        int ok = (int) (strlen(hex) % 2 == 0);
+        for (size_t i = 0; ok && i < strlen(hex) / 2; ++i) {
+            char value[3] = {hex[2 * i], hex[2 * i + 1], 0};
+            char *end = NULL;
+            long byte = strtol(value, &end, 16);
+            if (!end || *end) { ok = 0; break; }
+            data[count++] = (uint8_t) byte;
+        }
+        if (!ok || !count || ldn_room_udp_out(address, data, count)) {
+            ldn_wire_printf("LDN_UDP_ERROR %d\n", -EINVAL);
+        }
+        return;
+    }
     if (!strcmp(line, "LDN_STOP")) {
-        /* ldndroid: no radio session to stop yet; acknowledged so the host keeps going. */
+        if (ldn_room_running()) ldn_room_stop();
         ldn_wire_printf("LDN_STOPPED\n");
         return;
     }
