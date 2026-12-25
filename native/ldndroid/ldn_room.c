@@ -38,6 +38,7 @@ typedef struct {
     uint8_t index;
     uint8_t platform;
     int authenticated;
+    int leased;          /* got a DHCP lease: a test device, not an LDN participant */
     long assocMs;
 } RoomMember;
 
@@ -45,7 +46,7 @@ static struct {
     int running;
     pthread_t thread;
     pid_t hostapdPid;
-    int udpFd, pktFd;
+    int udpFd, pktFd, dhcpFd, ifIndex;
     uint8_t apMac[6], ssid[16], id[32], random[16], ccmpKey[16], device[8];
     uint64_t challenge;
     int channel, appVersion, maximum, subnet;
@@ -312,6 +313,29 @@ static int open_udp(void)
     return fd;
 }
 
+/* ldndroid: minimal DHCP for test devices (a phone needs DHCP to join; a Switch does
+ * not — its IP comes from the LDN auth response and the advertisement). */
+static int open_dhcp(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_port = htons(67);
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
 static int open_packet(void)
 {
     int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
@@ -417,12 +441,124 @@ static void on_associated(const uint8_t mac[6])
     memset(m, 0, sizeof(*m));
     memcpy(m->mac, mac, 6);
     m->index = (uint8_t)index;
+    /* the host always takes 169.254.X.1: participants start at .2 */
     snprintf(m->ip, sizeof(m->ip), "169.254.%u.%u", (unsigned)(room.subnet & 255),
-             (unsigned)((index + 1) & 255));
+             (unsigned)((index + 2) & 255));
     m->assocMs = nowMs();
     /* static neighbour so our datagrams flow without ARP negotiation */
-    run_cmd("ip neigh replace %s lladdr %02x%02x%02x%02x%02x%02x dev wlan0 nud permanent",
+    run_cmd("ip neigh replace %s lladdr %02x:%02x:%02x:%02x:%02x:%02x dev wlan0 nud permanent",
             m->ip, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+/* ---------------- minimal DHCP (test devices) ----------------
+ * A phone wants DHCP before it will stay on the network; a Switch does not (its IP
+ * comes from the LDN auth response and the advertisement). Enough for the Fase-2
+ * join of any laptop/phone against the room. */
+
+static void dhcp_handle(const uint8_t *in, size_t len)
+{
+    static const uint8_t cookie[4] = {99, 130, 83, 99};
+    if (len < 240 || in[0] != 1 || in[1] != 1 || in[2] != 6 || memcmp(in + 236, cookie, 4))
+        return;
+    int type = 0;
+    const uint8_t *opt = in + 240, *end = in + len;
+    char hostName[32] = "";
+    while (opt + 2 <= end && opt[0] != 255) {
+        if (opt[0] == 0) {
+            ++opt;
+            continue;
+        }
+        size_t olen = opt[1];
+        if (opt + 2 + olen > end) break;
+        if (opt[0] == 53 && olen >= 1) type = opt[2];
+        else if (opt[0] == 12 && olen < sizeof(hostName)) {
+            memcpy(hostName, opt + 2, olen);
+            hostName[olen] = 0;
+        }
+        opt += 2 + olen;
+    }
+    if (type != 1 && type != 3) return; /* DISCOVER or REQUEST */
+    int slot = find_station(in + 28);
+    if (slot < 0) {
+        on_associated(in + 28); /* DHCP without a seen association (should not happen) */
+        slot = find_station(in + 28);
+    }
+    if (slot < 0) return;
+    RoomMember *m = &room.members[slot];
+    uint8_t ourIp[4], offered[4];
+    unsigned a, b, c, d;
+    if (sscanf(room.ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return;
+    ourIp[0] = (uint8_t)a; ourIp[1] = (uint8_t)b; ourIp[2] = (uint8_t)c; ourIp[3] = (uint8_t)d;
+    if (sscanf(m->ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return;
+    offered[0] = (uint8_t)a; offered[1] = (uint8_t)b; offered[2] = (uint8_t)c;
+    offered[3] = (uint8_t)d;
+
+    uint8_t reply[300];
+    memset(reply, 0, 240);
+    reply[0] = 2; reply[1] = 1; reply[2] = 6;
+    memcpy(reply + 4, in + 4, 4); /* xid */
+    memcpy(reply + 12, in + 28, 6); /* client hardware address */
+    memcpy(reply + 16, offered, 4); /* yiaddr: the member's LDN address */
+    memcpy(reply + 20, ourIp, 4); /* siaddr */
+    memcpy(reply + 28, in + 28, 16); /* chaddr */
+    memcpy(reply + 236, cookie, 4);
+    size_t n = 240;
+    reply[n++] = 53; reply[n++] = 1; reply[n++] = (uint8_t)(type == 1 ? 2 : 5);
+    reply[n++] = 54; reply[n++] = 4; memcpy(reply + n, ourIp, 4); n += 4;
+    reply[n++] = 51; reply[n++] = 4;
+    reply[n++] = 0; reply[n++] = 1; reply[n++] = 0x51; reply[n++] = 0x80; /* 86400 s */
+    reply[n++] = 1; reply[n++] = 4;
+    reply[n++] = 255; reply[n++] = 255; reply[n++] = 255; reply[n++] = 0;
+    reply[n++] = 3; reply[n++] = 4; memcpy(reply + n, ourIp, 4); n += 4;
+    reply[n] = 255;
+
+    struct sockaddr_in dest;
+    memset(&dest, 0, sizeof(dest));
+    dest.sin_family = AF_INET;
+    dest.sin_port = htons(68);
+    dest.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    struct in_pktinfo info;
+    memset(&info, 0, sizeof(info));
+    info.ipi_ifindex = room.ifIndex;
+    memcpy(&info.ipi_spec_dst, ourIp, 4);
+    info.ipi_addr.s_addr = htonl(INADDR_BROADCAST);
+    unsigned char control[CMSG_SPACE(sizeof(info))];
+    memset(control, 0, sizeof(control));
+    struct iovec io = {reply, n};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_name = &dest;
+    message.msg_namelen = sizeof(dest);
+    message.msg_iov = &io;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+    cmsg->cmsg_level = IPPROTO_IP;
+    cmsg->cmsg_type = IP_PKTINFO;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(info));
+    memcpy(CMSG_DATA(cmsg), &info, sizeof(info));
+
+    /* broadcast first; some devices (broadcast flag clear) only take unicast to yiaddr,
+     * and a shadowed route can block broadcast: fall back to the client's address */
+    int sent = sendmsg(room.dhcpFd, &message, 0);
+    if (sent < 0) {
+        dest.sin_addr.s_addr = htonl(INADDR_ANY);
+        memcpy(&dest.sin_addr, offered, 4);
+        message.msg_controllen = 0;
+        message.msg_control = NULL;
+        sent = sendmsg(room.dhcpFd, &message, 0);
+    }
+    if (sent < 0) emit("LDN_ROOM_ERROR DHCP_SEND %s", strerror(errno));
+    if (type == 3) {
+        /* committed: keep the member past the association timeout (it is a plain
+         * Wi-Fi device, not an LDN participant: no auth frame, so not advertised) */
+        m->leased = 1;
+        m->assocMs = nowMs();
+        probe_arp(m);
+        emit("LDN_ROOM dhcp ack ip=%s mac=%02x%02x%02x%02x%02x%02x%s%s", m->ip, in[28], in[29],
+             in[30], in[31], in[32], in[33], hostName[0] ? " host=" : "", hostName);
+    }
 }
 
 static void handle_auth_frame(const uint8_t *src, const uint8_t *body, size_t len)
@@ -477,8 +613,9 @@ static void *room_loop(void *arg)
     (void) arg;
     long lastAdv = nowMs();
     while (room.running) {
-        struct pollfd fds[2] = {{room.pktFd, POLLIN, 0}, {room.udpFd, POLLIN, 0}};
-        int n = poll(fds, 2, 50);
+    struct pollfd fds[3] = {{room.pktFd, POLLIN, 0}, {room.udpFd, POLLIN, 0},
+                            {room.dhcpFd, POLLIN, 0}};
+    int n = poll(fds, room.dhcpFd >= 0 ? 3 : 2, 50);
         long now = nowMs();
         if (n > 0) {
             if (fds[0].revents & POLLIN) {
@@ -504,10 +641,19 @@ static void *room_loop(void *arg)
                     }
                 }
             }
+            if (fds[2].revents & POLLIN) {
+                uint8_t data[1024];
+                struct sockaddr_in source;
+                socklen_t size = sizeof(source);
+                ssize_t got = recvfrom(room.dhcpFd, data, sizeof(data), 0,
+                                       (struct sockaddr *) &source, &size);
+                if (got > 0) dhcp_handle(data, (size_t) got);
+            }
         }
         /* stations that never authenticated leave after the timeout */
         for (int i = 0; i < room.memberCount;) {
-            if (!room.members[i].authenticated && now - room.members[i].assocMs > ASSOC_TIMEOUT_MS)
+            if (!room.members[i].authenticated && !room.members[i].leased &&
+                now - room.members[i].assocMs > ASSOC_TIMEOUT_MS)
                 remove_member(i);
             else ++i;
         }
@@ -538,6 +684,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         emit("LDN_ROOM keys=random (test mode: senza prod.keys la Switch rifiuta la stanza)");
     }
     memset(&room, 0, sizeof(room));
+    room.udpFd = room.pktFd = room.dhcpFd = -1;
     room.onEvent = NULL;
     room.channel = cfg->channel;
     room.appVersion = cfg->app_version ? cfg->app_version : LDN_FRLG_APP_VERSION;
@@ -601,12 +748,15 @@ int ldn_room_start(const ldn_room_config_t *cfg)
 
     room.udpFd = open_udp();
     room.pktFd = open_packet();
+    room.ifIndex = (int) if_nametoindex("wlan0");
     if (room.udpFd < 0 || room.pktFd < 0) {
         emit("LDN_ROOM_ERROR SOCKETS");
         if (room.hostapdPid) kill(room.hostapdPid, SIGTERM);
         run_cmd("svc wifi enable");
         return -EIO;
     }
+    room.dhcpFd = open_dhcp(); /* optional: without it, test devices need a static IP */
+    if (room.dhcpFd < 0) emit("LDN_ROOM_ERROR NO_DHCP (usare IP statico sui dispositivi test)");
 
     rebuild_net();
     reencode();
@@ -633,7 +783,8 @@ void ldn_room_stop(void)
     }
     if (room.udpFd >= 0) close(room.udpFd);
     if (room.pktFd >= 0) close(room.pktFd);
-    room.udpFd = room.pktFd = -1;
+    if (room.dhcpFd >= 0) close(room.dhcpFd);
+    room.udpFd = room.pktFd = room.dhcpFd = -1;
     run_cmd("svc wifi enable");
     emit("LDN_ROOM stopped");
 }
