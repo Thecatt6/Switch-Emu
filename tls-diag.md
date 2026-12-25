@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51775258389)
+LIBNL_MODE=manual (run 51775571979)
 --- oggetti con sezioni TLS ---
 TLS-OWNER: ./android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/29/crtbegin_dynamic.o
   [ 3] .tdata            PROGBITS        0000000000000000 000140 000000 00 WAT  0   0 64
