@@ -567,7 +567,15 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         run_cmd("svc wifi enable");
         return error;
     }
-    emit("LDN_ROOM ap enabled ch=%d ip=%s", room.channel, room.ip);
+    {
+        char ssidHex[33], keyHex[33];
+        hex16(room.ssid, ssidHex);
+        hex16(room.ccmpKey, keyHex);
+        /* the room's own credentials are public to its joiners: they travel in the
+         * advertisement; printing them here serves the test operator */
+        emit("LDN_ROOM ap enabled ssid=%s psk=%s ch=%d ip=%s", ssidHex, keyHex, room.channel,
+             room.ip);
+    }
     run_cmd("ip addr add %s/24 dev wlan0 2>/dev/null", room.ip);
 
     room.udpFd = open_udp();
