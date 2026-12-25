@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51693899731)
+LIBNL_MODE=manual (run 51694308768)
 ```
 configure.ac:9: installing 'build-aux/install-sh'
 configure.ac:9: installing 'build-aux/missing'
@@ -63,116 +63,167 @@ libnl 3.11.0 configuration:
     check: no
     CXX: g++ (only used for tests)
 
-vm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:41:1: error: unknown type name 'in_addr_t'
-   41 | in_addr_t inet_lnaof(struct in_addr __addr);
-      | ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:42:30: error: unknown type name 'in_addr_t'
-   42 | struct in_addr inet_makeaddr(in_addr_t __net, in_addr_t __host);
-      |                              ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:42:47: error: unknown type name 'in_addr_t'
-   42 | struct in_addr inet_makeaddr(in_addr_t __net, in_addr_t __host);
-      |                                               ^
+)_  ;N__
+o_N      nso| n)n^u;n
+l
+ul      l | l_^ _
+_s_)s;)
+;      
+|       ^| 
+^
+In file included from In file included from In file included from lib/cache_mngr.cIn file included from lib/attr.clib/addr.c:lib/cache.c::29:624:
+46:
+:
+In file included from :
+In file included from In file included from ./include/nl-default.hIn file included from ./include/nl-default.h./include/nl-default.h:./include/nl-default.h::8:88:
+8:
+:
+./include/base/nl-base-utils.h:
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h:./include/base/nl-base-utils.h::669:669669:669::17:1717:17:: :  error:  error: error: use of undeclared identifier 'in_addr_t'error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
+use of undeclared identifier 'in_addr_t'
+
+
+  669     |   669669        669 |  |          |                 r                        e        rrtreeuettrtuunurr rnnsn  i sszsiieizzozeefeoo(offif((n(ii_innan__d_aadaddrddd_drrtr__)_tt;t))
+);;      ;
+
+| 
+                                          ^      | | 
+|                               ^                              ^                              ^
+
+
+./include/base/nl-base-utils.h:678:2: ./include/base/nl-base-utils.herror: :unknown type name 'in_addr_t'678
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h:  ::2678678678: | ::         22error: i::unknown type name 'in_addr_t'n  
+_error: error: a  unknown type name 'in_addr_t'unknown type name 'in_addr_t'd678
+
+d | r            _678678it |  | n                 _aiiadnndd__draar4dd_;ddt
+rr       __a| ttd        ^  d
+aardd4dd;rr
+44      ;;| 
+
+        ^            
+| |         ^        ^
+
 8 errors generated.
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:43:1: error: unknown type name 'in_addr_t'
-   43 | in_addr_t inet_netof(struct in_addr __addr);
-      | ^
 8 errors generated.
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
-   44 | in_addr_t inet_network(const char* _Nonnull __s);
-      | ^
-In file included from lib/attr.c:6:
-In file included from ./include/nl-default.h:8:
-./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
-  669 |                 return sizeof(in_addr_t);
-      |                               ^
-./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
-  678 |         in_addr_t addr4;
-      |         ^
+8 errors generated.
+8 errors generated.
 make: *** [Makefile:4317: lib/libnl_3_la-addr.lo] Error 1
 make: *** Waiting for unfinished jobs....
 make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
-8 errors generated.
-make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
-8 errors generated.
 make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
-nner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:535 (../src/common/dpp_pkex.c:535)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced 3 more times
+make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
+'virtual:world', not found
+  CC  ../src/tls/bignum.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/md4-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/rc4.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha256.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/des-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha256-prf.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha256-kdf.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha384-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha256-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha512-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/utils/base64.c
+  CC  ../src/crypto/random.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/tls/asn1.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/ap/comeback_token.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/ap/wmm.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/pasn/pasn_responder.c
+  CC  ../src/ap/ap_list.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/pasn/pasn_common.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/ap/ieee802_11_ht.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/ap/hw_features.c
+  CC  ../src/drivers/driver_common.c
+  CC  ../src/ap/dfs.c
+  CC  ../src/ap/ieee802_11.c
+  CC  ../src/ap/acs.c
+ld.lld: error: undefined symbol: pow
+>>> referenced by acs.c:392 (../src/ap/acs.c:392)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
+>>> referenced by acs.c:394 (../src/ap/acs.c:394)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
+>>> referenced by acs.c:395 (../src/ap/acs.c:395)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
 
-ld.lld: error: undefined symbol: crypto_ec_deinit
->>> referenced by dpp_pkex.c:157 (../src/common/dpp_pkex.c:157)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_init)
->>> referenced by dpp_pkex.c:574 (../src/common/dpp_pkex.c:574)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:897 (../src/common/dpp_pkex.c:897)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
->>> referenced 9 more times
-
-ld.lld: error: undefined symbol: crypto_ec_point_from_bin
->>> referenced by dpp_pkex.c:450 (../src/common/dpp_pkex.c:450)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:806 (../src/common/dpp_pkex.c:806)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
-
-ld.lld: error: undefined symbol: crypto_ec_point_is_at_infinity
->>> referenced by dpp_pkex.c:452 (../src/common/dpp_pkex.c:452)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:456 (../src/common/dpp_pkex.c:456)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:808 (../src/common/dpp_pkex.c:808)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
->>> referenced 3 more times
-
-ld.lld: error: undefined symbol: crypto_ec_point_is_on_curve
->>> referenced by dpp_pkex.c:453 (../src/common/dpp_pkex.c:453)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:457 (../src/common/dpp_pkex.c:457)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:809 (../src/common/dpp_pkex.c:809)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
->>> referenced 1 more times
-
-ld.lld: error: undefined symbol: crypto_ec_point_invert
->>> referenced by dpp_pkex.c:454 (../src/common/dpp_pkex.c:454)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:810 (../src/common/dpp_pkex.c:810)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
->>> referenced by dpp_crypto.c:2371 (../src/common/dpp_crypto.c:2371)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_decrypt_e_id)
-
-ld.lld: error: undefined symbol: crypto_ec_prime_len
->>> referenced by dpp_pkex.c:497 (../src/common/dpp_pkex.c:497)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
-
-ld.lld: error: undefined symbol: crypto_ec_key_set_pub
->>> referenced by dpp_pkex.c:496 (../src/common/dpp_pkex.c:496)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
->>> referenced by dpp_pkex.c:829 (../src/common/dpp_pkex.c:829)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
->>> referenced by dpp_crypto.c:245 (../src/common/dpp_crypto.c:245)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_set_pubkey_point)
->>> referenced 4 more times
-
-ld.lld: error: undefined symbol: crypto_ec_key_debug_print
->>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_debug_print_key)
->>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_gen_keypair)
->>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_pkex_derive_Qi)
->>> referenced 4 more times
-
-ld.lld: error: undefined symbol: crypto_ec_key_get_ecprivate_key
->>> referenced by dpp_backup.c:155 (../src/common/dpp_backup.c:155)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_backup.o:(dpp_build_enveloped_data)
->>> referenced by dpp_crypto.c:86 (../src/common/dpp_crypto.c:86)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_debug_print_key)
->>> referenced by dpp_backup.c:46 (../src/common/dpp_backup.c:46)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_backup.o:(dpp_build_enveloped_data)
->>> referenced 11 more times
-
-ld.lld: error: too many errors emitted, stopping now (use --error-limit=0 to see all errors)
+ld.lld: error: undefined symbol: exp2
+>>> referenced by acs.c:394 (../src/ap/acs.c:394)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
 clang: error: linker command failed with exit code 1 (use -v to see invocation)
 make: *** [Makefile:1310: hostapd] Error 1
 ```
