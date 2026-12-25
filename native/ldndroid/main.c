@@ -156,6 +156,16 @@ static int host_standalone(int argc, char **argv)
                 /* a P2P device ships down: cfg80211 would answer ENETDOWN for every frame.
                  * It is also kept out of reach of the sniffer, which would otherwise retype the
                  * very interface we are transmitting from and end the test before it starts. */
+                int type = -1;
+                if (!wifi_iface_type(wifi_tx_iface(), &type) && type == 6) {
+                    /* a monitor netdev cannot transmit management frames at all: cfg80211
+                     * answers ENETDOWN for every frame, so the test would prove nothing */
+                    fprintf(stderr,
+                            "ldndroid host: %s e' in modalita' monitor e qcacld non la riporta\n"
+                            "  indietro: ./ldndroid iface %s wifi-cycle   (poi riprova)\n",
+                            wifi_tx_iface(), wifi_tx_iface());
+                    return 2;
+                }
                 int up = wifi_iface_up(wifi_tx_iface());
                 wifi_protect_interface(wifi_tx_iface());
                 if (up) {
@@ -414,6 +424,19 @@ int main(int argc, char **argv)
         printf("iface: %s tipo=%d (%s)%s\n", argv[2], type, wifi_iface_type_name(type),
                error ? "" : "");
         if (argc < 4) return error ? 1 : 0;
+        if (!strcmp(argv[3], "wifi-cycle")) {
+            /* qcacld turns a netdev into monitor but refuses the way back (EOPNOTSUPP on
+             * SET_INTERFACE), so the only clean restore is letting the framework rebuild it */
+            printf("iface: ciclo del Wi-Fi per ricreare %s…\n", argv[2]);
+            system("svc wifi disable");
+            sleep(4);
+            system("svc wifi enable");
+            sleep(8);
+            error = wifi_iface_type(argv[2], &type);
+            printf("iface: %s dopo il ciclo tipo=%d (%s)%s\n", argv[2], type,
+                   wifi_iface_type_name(type), error ? strerror(-error) : "");
+            return error ? 1 : 0;
+        }
         int changed = wifi_set_iface_type_name(argv[2], argv[3]);
         if (changed) {
             printf("iface: cambio a %s rifiutato (%s)\n", argv[3], strerror(-changed));
