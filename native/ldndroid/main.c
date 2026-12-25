@@ -15,6 +15,7 @@
 
 #include "dispatch.h"
 #include "ldn_keys.h"
+#include "ldn_appdata.h"
 #include "ldn_room.h"
 #include "ldn_wire.h"
 #include "transport.h"
@@ -69,6 +70,25 @@ static int host_standalone(int argc, char **argv)
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
     cfg.host_name = name;
     cfg.visible = visible;
+    /* a joining Switch reads FRLG's Pia app data from the advertisement: without it the
+     * game cannot list or join the room */
+    ldn_frlg_room_t roomData;
+    memset(&roomData, 0, sizeof(roomData));
+    roomData.name = name;
+    roomData.players = 1;
+    roomData.language = 2;    /* English */
+    roomData.game_version = 3;
+    roomData.nationally = 1;
+    roomData.has_card = 1;
+    roomData.trade_type = 1;
+    roomData.trainer_id = (uint16_t)(cfg.communication_id & 0xffff);
+    static uint8_t appData[LDN_FRLG_APP_DATA_MAX];
+    int appLen = ldn_frlg_app_data(appData, sizeof(appData), &roomData);
+    if (appLen > 0) {
+        cfg.app_data = appData;
+        cfg.app_data_len = appLen;
+        fprintf(stderr, "ldndroid: app data FRLG %d bytes (leader \"%s\")\n", appLen, name);
+    }
     int error = ldn_room_start(&cfg);
     if (error) {
         fprintf(stderr, "ldndroid host: stanza non avviata (%s)\n", strerror(-error));

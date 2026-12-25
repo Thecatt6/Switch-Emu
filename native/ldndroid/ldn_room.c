@@ -846,7 +846,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         run_cmd("svc wifi enable");
         return -EIO;
     }
-    emit("LDN_ROOM started adv=%zu bytes", room.advLen);
+    emit("LDN_ROOM started adv=%zu bytes app_data=%d", room.advLen, room.appDataLen);
     return 0;
 }
 

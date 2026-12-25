@@ -10,6 +10,7 @@
 
 #include "ldn_wire.h"
 #include "ldn_keys.h"
+#include "ldn_appdata.h"
 #include "ldn_room.h"
 #include "wifi.h"
 
@@ -160,6 +161,22 @@ void ldnd_dispatch(const char *line)
         cfg.app_version = LDN_FRLG_APP_VERSION;
         cfg.maximum = LDN_FRLG_MAX_MEMBERS;
         cfg.host_name = "LDNDROID";
+        /* the room must carry FRLG's Pia app data or the console cannot join it */
+        ldn_frlg_room_t roomData;
+        memset(&roomData, 0, sizeof(roomData));
+        roomData.name = cfg.host_name;
+        roomData.players = 1;
+        roomData.language = 2;
+        roomData.game_version = 3;
+        roomData.nationally = 1;
+        roomData.has_card = 1;
+        roomData.trade_type = 1;
+        static uint8_t appData[LDN_FRLG_APP_DATA_MAX];
+        int appLen = ldn_frlg_app_data(appData, sizeof(appData), &roomData);
+        if (appLen > 0) {
+            cfg.app_data = appData;
+            cfg.app_data_len = appLen;
+        }
         int error = ldn_room_start(&cfg);
         if (error) ldn_wire_printf("LDN_ERROR ROOM %s\n", strerror(-error));
         else ldn_wire_printf("LDN_BRIDGE_STARTED\n");

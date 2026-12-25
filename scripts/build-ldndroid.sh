@@ -15,12 +15,18 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC="$HERE/../native/ldndroid"
 APP="$HERE/../android/app"
 
-SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c ldn_room.c"
+SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c ldn_room.c ldn_appdata.c"
 
 host_build() {
     mkdir -p "$SRC/bin/host"
     ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/ldndroid" $SOURCES )
     echo "ldndroid (host): $SRC/bin/host/ldndroid"
+    # self-tests: key ladder/advertisement and the FRLG room application data
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/test_ldn_keys" \
+        test_ldn_keys.c ldn_keys.c ldn_crypto.c ldn_appdata.c && \
+      "$SRC/bin/host/test_ldn_keys" && \
+      ${LDND_CC:-cc} -O2 -Wall -Wextra -o "$SRC/bin/host/test_ldn_appdata" \
+        test_ldn_appdata.c ldn_appdata.c && "$SRC/bin/host/test_ldn_appdata" )
 }
 
 find_cc() {
