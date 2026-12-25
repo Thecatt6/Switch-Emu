@@ -510,8 +510,16 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     if (room.running) return -EALREADY;
     if (!cfg || cfg->channel < 1 || cfg->channel > 13) return -EINVAL;
     if (!ldn_keys_supports(3)) {
-        emit("LDN_ROOM_ERROR NO_KEYS");
-        return -EACCES;
+        /* no prod.keys yet: random test keys — the room works for phone-side tests
+         * (association, advertisement on the air) but a real Switch would reject it */
+        uint8_t random16[16];
+        if (rand_bytes(random16, 16)) return -EIO;
+        ldn_keys_store("aes_kek_generation_source", random16);
+        if (rand_bytes(random16, 16)) return -EIO;
+        ldn_keys_store("aes_key_generation_source", random16);
+        if (rand_bytes(random16, 16)) return -EIO;
+        ldn_keys_store("master_key_12", random16);
+        emit("LDN_ROOM keys=random (test mode: senza prod.keys la Switch rifiuta la stanza)");
     }
     memset(&room, 0, sizeof(room));
     room.onEvent = NULL;

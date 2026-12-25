@@ -45,9 +45,9 @@ static int host_standalone(int argc, char **argv)
     ldn_keys_status(&kek, &gen, &m00, &m12);
     if (!kek || !gen || !m12) {
         fprintf(stderr,
-                "ldndroid host: chiavi LDN assenti (kek=%d gen=%d master12=%d).\n"
-                "  con prod.keys: crea %s con righe  kek=<32hex>  gen=<32hex>  master12=<32hex>\n"
-                "  senza chiavi parte comunque (beacon non decodificabili dalla Switch).\n",
+                "ldndroid host: chiavi LDN assenti (kek=%d gen=%d master12=%d) — parto con\n"
+                "  chiavi casuali di test (la Switch rifiutera' la stanza finche' non metti\n"
+                "  le vere da prod.keys in %s: righe kek=<32hex> gen=<32hex> master12=<32hex>).\n",
                 kek, gen, m12, keysPath);
     }
     signal(SIGPIPE, SIG_IGN);
