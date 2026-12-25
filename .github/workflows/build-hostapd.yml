@@ -135,7 +135,7 @@ jobs:
           __thread unsigned long long __ldndroid_tls_anchor
               __attribute__((aligned(64), used)) = 0x4C444EULL;
           EOF
-          aarch64-linux-android24-clang -O2 -c ../../dummy-tls.c -o ../../dummy-tls.o
+          aarch64-linux-android24-clang -O2 -fno-emulated-tls -c ../../dummy-tls.c -o ../../dummy-tls.o
           make clean || true
           make -j4 \
             CC=aarch64-linux-android24-clang \
