@@ -638,9 +638,29 @@ static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
 /* The channel control needs an idle radio: EBUSY on SET_CHANNEL means another interface of the
  * phy owns the channel. Ladder: leave wlan0 alone; down it; only if still busy, disable the
  * Wi-Fi framework entirely. The capture is ~12 s; everything is restored afterwards. */
+/* qcacld (this phone's driver) refuses to tune a monitor interface through nl80211, but exposes
+ * a vendor sysfs node for exactly that: writing "<channel> <mac_id>" calls wlan_hdd_set_mon_chan.
+ * Reading it back is the only reliable success check. */
+static int sysfs_set_monitor_channel(const char *iface, int channel)
+{
+    char path[96], wanted[24];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/monitor_mode_channel", iface);
+    if (access(path, W_OK) != 0) return -ENOENT;
+    snprintf(wanted, sizeof(wanted), "%d 0", channel);
+    FILE *file = fopen(path, "w");
+    if (!file) return -errno;
+    int ok = fprintf(file, "%s", wanted) > 0;
+    int error = fclose(file);
+    if (!ok || error) return -EIO;
+    printf("monitor: canale %d impostato via sysfs (%s)\n", channel, path);
+    return 0;
+}
+
 static int monitor_prepare_channels(int fd, int family, struct MonitorSetup *setup)
 {
-    int error = nl_set_channel(fd, family, setup->ifindex, 1);
+    int error = sysfs_set_monitor_channel(setup->name, 1);
+    if (!error) return 0;
+    error = nl_set_channel(fd, family, setup->ifindex, 1);
     if (!error) return 0;
     printf("monitor: canale rifiutato (%s) — la radio è occupata da wlan0; la stacco per i ~12 s di cattura\n",
            strerror(-error));
@@ -1043,7 +1063,8 @@ int wifi_sniff_adv(unsigned seconds, int channel)
         }
     } else if (channel > 0) {
         printf("sniff: advertisement LDN, canale %d, %u s\n", channel, seconds);
-        if ((error = nl_set_channel(fd, family, setup.ifindex, channel))) {
+        error = sysfs_set_monitor_channel(setup.name, channel);
+        if (error && (error = nl_set_channel(fd, family, setup.ifindex, channel))) {
             printf("sniff: canale %d rifiutato (%s)\n", channel, strerror(-error));
         } else {
             sAdvChannel = channel;
@@ -1057,7 +1078,9 @@ int wifi_sniff_adv(unsigned seconds, int channel)
         static const int channels[] = {1, 6, 11};
         printf("sniff: advertisement LDN sui canali 1/6/11, %u s ciascuno\n", seconds);
         for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) {
-            if ((error = nl_set_channel(fd, family, setup.ifindex, channels[i]))) continue;
+            if (sysfs_set_monitor_channel(setup.name, channels[i]) != 0 &&
+                (error = nl_set_channel(fd, family, setup.ifindex, channels[i])))
+                continue;
             sAdvChannel = channels[i];
             time_t slice = time(NULL);
             while (time(NULL) - slice < (time_t) seconds) {
