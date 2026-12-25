@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51695238436)
+LIBNL_MODE=manual (run 51776286681)
 ```
 configure.ac:9: installing 'build-aux/install-sh'
 configure.ac:9: installing 'build-aux/missing'
@@ -63,30 +63,25 @@ libnl 3.11.0 configuration:
     check: no
     CXX: g++ (only used for tests)
 
-lt.h./include/nl-default.h::88:
-:
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::669669::1717::  error: error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
-
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:43:1    :669669  |  | error:                 unknown type name 'in_addr_t'                
-rreettuur   rn43n  |  sisiniz_zeaeodofdf(r(i_intn_ _aiadnddedrtr___tnt)e);t;
-o
-      f      | (|                               ^s                              ^
-t
-ruct in_addr __addr);
-      | ^
-./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
-  678 |         in_addr_t addr4;
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
+ 'in_addr_t'
    44 | in_addr_t inet_network(const char* _Nonnull __s);
       | ^
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
+In file included from lib/cache.c:46:
+In file included from ./include/nl-default.h:8:
+./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
+  669 | In file included from In file included from         lib/addr.c:lib/attr.c        24:r:
+6eIn file included from :
+t./include/nl-default.hIn file included from u:./include/nl-default.hr8:n:
+8 ./include/base/nl-base-utils.h:
+s:./include/base/nl-base-utils.hi669:z:669e17:o:17f :(error:  iuse of undeclared identifier 'in_addr_t'error: n
+use of undeclared identifier 'in_addr_t'_
+addr_  t  669)669 | ; |         
+                              r| ree                              ^tt
+uurrnn  ssiizzeeooff((iinn__aaddddrr__tt));;
 
-    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
+            | |                               ^                              ^
 
-            | |         ^        ^
-
-In file included from lib/addr.c:24:
+In file included from lib/cache_mngr.c:29:
 In file included from ./include/nl-default.h:8:
 ./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
   669 |                 return sizeof(in_addr_t);
@@ -94,7 +89,15 @@ In file included from ./include/nl-default.h:8:
 ./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
   678 |         in_addr_t addr4;
       |         ^
-8 errors generated.
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
+
+    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
+
+            | |         ^        ^
+
+./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
+  678 |         in_addr_t addr4;
+      |         ^
 8 errors generated.
 8 errors generated.
 8 errors generated.
@@ -102,15 +105,21 @@ make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
 make: *** Waiting for unfinished jobs....
 make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
 make: *** [Makefile:4317: lib/libnl_3_la-addr.lo] Error 1
+8 errors generated.
 make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
 PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha1-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/crypto/md5.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha1-internal.c
+  CC  ../src/tls/bignum.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -125,32 +134,27 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/des-internal.c
+  CC  ../src/crypto/sha256.c
   CC  ../src/crypto/rc4.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/tls/bignum.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha256.c
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/des-internal.c
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha256-prf.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/crypto/sha256-kdf.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha256-prf.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -165,7 +169,17 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/random.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/crypto/sha512-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/tls/asn1.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -175,17 +189,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/random.c
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/ap/comeback_token.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/tls/asn1.c
+  CC  ../src/ap/ap_list.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -196,11 +205,6 @@ Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/pasn/pasn_responder.c
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/ap/ap_list.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -216,8 +220,8 @@ Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/drivers/driver_common.c
-  CC  ../src/ap/hw_features.c
   CC  ../src/ap/dfs.c
+  CC  ../src/ap/hw_features.c
   CC  ../src/ap/acs.c
   CC  ../src/ap/ieee802_11.c
   LD  hostapd
