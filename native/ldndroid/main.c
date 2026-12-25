@@ -238,7 +238,9 @@ static int host_standalone(int argc, char **argv)
         sleep(4);
         /* with monitor TX the capture interface already exists and is on our channel; with the
          * other two paths there is no monitor interface, so set one up for the check alone */
-        seen = advTxMonitor ? wifi_sniff_own_adv(12) : wifi_sniff_adv(12, channel);
+        /* channel 0 = stay on the AP's channel: retuning a monitor interface costs the radio
+         * (the driver answers EBUSY and the fallback downs wlan0, i.e. our own room) */
+        seen = advTxMonitor ? wifi_sniff_own_adv(12) : wifi_sniff_adv(12, 0);
         if (seen < 0) {
             fprintf(stderr,
                     "LDN_ROOM adv-selfcheck: non ho potuto aprire un'interfaccia di cattura (%s)\n",
