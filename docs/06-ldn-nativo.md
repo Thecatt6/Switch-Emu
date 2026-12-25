@@ -56,22 +56,33 @@ Il protocollo seriale lato mGBA è MPL-2.0 e documentato (`mgba/src/gba/sio/esp3
 Il codice **derivato** dal firmware GB-Link (`ldn_wire.c` oggi; i moduli chiavi/adv in futuro) è
 **AGPL-3.0** e vive solo in `native/ldndroid/` (vedi `LICENSE.md` lì): il resto della repo resta MPL-2.0.
 
-## Risultati sul campo — architettura DECISA (test manuali con `iw`, 2026-12-24)
+## Risultati sul campo — round 2 (hostapd NOSTRO, 2026-12-25)
 
-| Test | Esito sul tuo A53 (`scsc_wlbt`) | Consequenza |
-|---|---|---|
-| scan trigger + dump cache | dump OK quando OneUI ha cache; senza cache: vuoto | discovery joiner = scan del framework + `scan trigger freq X duration N passive` (sintassi corretta: passive DOPO duration) |
-| SET_CHANNEL (dev/phy, ogni variante) | **EINVAL/EBUSY anche a radio libera** | il canale NON si imposta via nl80211 su questo driver |
-| monitor | retype `p2p0 ↔ monitor` **OK** (creare nuove interfacce: vietato) | cattura beacon possibile ma senza hop canali → poco utile per la discovery |
-| ROC / offchannel | rifiutati | no |
-| **hostapd** (`/vendor/bin/hw/hostapd` + config) | ✅✅ **AP-ENABLED, beacon "TestLDN" visibili da altro dispositivo** | **VIA HOST VERIFICATA**: il telefono può essere la stanza! |
-| wpa_supplicant vendor | presente (il Wi-Fi normale funziona) | via JOIN: associazione standard disponibile |
+Il vendor `/vendor/bin/hw/hostapd` fa **segfault istantaneo** (exit 139, primo piano,
+interfaccia pulita): le "reti visibili" dei test precedenti erano **beacon fantasma** del
+firmware dopo start_ap parziale (nessun processo vivo → nessuna associazione).
+→ CI dedicata: hostapd 2.11 statico per arm64 (`.github/workflows/build-hostapd.yml`,
+ricetta: CFLAGS nel .config NON da cmdline, CONFIG_INTERNAL_LIBTOMMATH, no DRIVER_HOSTAP,
+no DPP/SAE/OWE/PASN, -lm, shim bionic in_addr_t, **anchor TLS 64B con -fno-emulated-tls**,
+invariante bionic arm64: p_align>=64 E p_vaddr%64==0 — verificata da `.github/scripts/check-tls.py`).
 
-**Decisione: l'M3 è la via HOST** — il telefono genera la config hostapd reale (SSID "Nintendo",
-`vendor_elements=` = advertisement LDN nei beacon, `wpa_psk=` = chiave CCMP derivata dalle
-`prod.keys` — hostapd la accetta raw) e lancia il binario vendor; la Switch fa join della stanza.
-Il demone poi serve la sessione LDN (auth + UDP + RFU1 bridge) come il firmware GB-Link.
-La via JOIN resta per quando hosta la Switch (scan fisso + wpa_supplicant).
+| Test (hostapd nostro su wlan0, AP aperto ch6) | Esito |
+|---|---|
+| `hostapd -v` → v2.11, AP-ENABLED | ✅ |
+| telefono 2 → TestLDN **ASSOCIATO** (`AP-STA-CONNECTED`, assoc-resp trasmessa via nl80211 device SME) | ✅ |
+| L2 bidirezionale: ARP reply (ip neigh lladdr visibile) | ✅ |
+| DHCP | non serve: la stanza LDN usa IP link-local statici (169.254.x.x, come GB-Link) |
+| associazione con hostapd VENDOR | (fantasma) — vendor è rotto, non usarlo MAI |
+| **monitor su p2p0 + AP attivo insieme** | ❌ il retype monitor uccide i beacon/la stazione dell'AP: **non coesistono su scsc_wlbt** |
+| injection da monitor (deauth AF_PACKET) | ❌ non arriva al client |
+| TX frame arbitrari | **via nl80211 CMD_FRAME sull'interfaccia AP** (il driver TX-esce assoc-resp costruite da hostapd → path dimostrato; iw 6.17 di questo telefono NON ha `iw dev X frame`) |
+
+**Architettura M3b confermata sul campo**: il demone (ldndroid) genera la config hostapd
+(SSID = 16B random esadecimali, hidden, WPA2-CCMP con wpa_psk dalla key-ladder M4, canale
+1/6/11), lancia hostapd NOSTRO (embeddato nell'APK), gestisce la sessione LDN (auth + UDP
++ RFU1) e trasmette l'advertisement come **action frame 0xD0 via nl80211 CMD_FRAME**
+sull'interfaccia AP — niente monitor in modalità HOST (monitor solo per il caso JOIN).
+
 
 ## Stato e piano (milestone)
 
