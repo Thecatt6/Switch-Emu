@@ -386,6 +386,32 @@ int main(int argc, char **argv)
         printf("%s", report);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
+        /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
+         * answer for a given command? "drvcmd wlan0 GETBAND" is the cheapest sanity check. */
+        const char *iface = argv[2];
+        size_t length = 0;
+        static char command[4096];
+        for (int i = 3; i < argc; ++i) {
+            size_t n = strlen(argv[i]);
+            if (length + n + 2 >= sizeof(command)) break;
+            if (length) command[length++] = ' ';
+            memcpy(command + length, argv[i], n);
+            length += n;
+        }
+        static char reply[4096];
+        int used = 0;
+        int error = wifi_drv_command(iface, command, length, reply, sizeof(reply), &used);
+        printf("drvcmd: iface=%s len=%zu rc=%d", iface, length, error);
+        if (error < 0) printf(" (%s)", strerror(-error));
+        printf(" used=%d\n", used);
+        if (reply[0]) printf("drvcmd: reply=%s\n", reply);
+        if (error < 0) {
+            printf("drvcmd: il comando non e' arrivato al driver (vedi dmesg per \"unknown ioctl\")\n");
+            return 1;
+        }
+        return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "scan")) {
         /* ground truth: what a real console's advertisement looks like, to compare with ours */
         unsigned seconds = 3;

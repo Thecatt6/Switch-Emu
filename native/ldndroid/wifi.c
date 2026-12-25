@@ -284,6 +284,45 @@ int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, 
     return error;
 }
 
+/* Raw access to qcacld's Android "DRIVER" command table, for diagnostics: send any command string
+ * ("GETBAND", "SENDACTIONFRAME ...", ...) and report what the driver answers. It exists so that a
+ * failure can be attributed to the transport (ioctl refused) instead of to the command itself. */
+int wifi_drv_command(const char *iface, const char *command, size_t length, char *reply,
+                     size_t replySize, int *usedLen)
+{
+    if (!iface || !command || !length) return -EINVAL;
+    size_t size = length > 4096 ? 4096 : length;
+    uint8_t *buffer = calloc(1, size + 1);
+    if (!buffer) return -ENOMEM;
+    memcpy(buffer, command, size);
+    struct hdd_priv_data priv;
+    memset(&priv, 0, sizeof(priv));
+    priv.buf = buffer;
+    priv.used_len = (int) size;
+    priv.total_len = (int) size;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        free(buffer);
+        return -errno;
+    }
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    strncpy(request.ifr_name, iface, IFNAMSIZ - 1);
+    request.ifr_data = (void *) &priv;
+    int error = ioctl(fd, SIOCDEVPRIVATE + 1, &request);
+    if (error < 0) error = -errno;
+    close(fd);
+    if (usedLen) *usedLen = priv.used_len;
+    if (reply && replySize) {
+        size_t copy = priv.used_len > 0 && (size_t) priv.used_len < size ? (size_t) priv.used_len : size;
+        if (copy >= replySize) copy = replySize - 1;
+        memcpy(reply, buffer, copy);
+        reply[copy] = 0;
+    }
+    free(buffer);
+    return error;
+}
+
 int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)
 {
     if (len > 1200) return -EINVAL;
