@@ -182,6 +182,17 @@ grep -iE '^(aes_kek_generation_source|aes_key_generation_source|master_key_00|ma
   /sdcard/prod.keys > /data/local/tmp/ldn.keys
 ```
 
+Prima di avviare la stanza, verifica in due secondi quali chiavi vengono riconosciute (non
+stampa i valori, solo i nomi):
+
+```sh
+./ldndroid keys                        # cerca ldn.keys, poi prod.keys nei percorsi soliti
+./ldndroid keys --keys /sdcard/prod.keys
+```
+
+Esce `0` se ci sono tutte e tre (kek, gen, master12), `1` altrimenti, e dice se il file non è
+leggibile o se i nomi non tornano.
+
 All'avvio il log dice quali chiavi sono state riconosciute:
 
 ```

@@ -42,26 +42,92 @@ static void on_host_signal(int signalNumber)
     g_hostStop = 1;
 }
 
+/* Where the keys can be: the reduced file first, then a full prod.keys dump (the loader
+ * accepts both). Guessing here saves a wasted attempt with random keys, which the console
+ * always refuses. */
+static const char *kKeyCandidates[] = {
+    "/data/local/tmp/ldn.keys",
+    "/data/local/tmp/prod.keys",
+    "/sdcard/prod.keys",
+    "/sdcard/switch/prod.keys",
+};
+
+static const char *find_keys(const char *explicitPath, int *loaded)
+{
+    *loaded = 0;
+    if (explicitPath) {
+        if (access(explicitPath, R_OK) == 0 && ldn_room_load_keys_file(explicitPath) == 0) {
+            *loaded = 1;
+        }
+        return explicitPath;
+    }
+    for (size_t i = 0; i < sizeof(kKeyCandidates) / sizeof(kKeyCandidates[0]); ++i) {
+        if (access(kKeyCandidates[i], R_OK) == 0 &&
+            ldn_room_load_keys_file(kKeyCandidates[i]) == 0) {
+            *loaded = 1;
+            return kKeyCandidates[i];
+        }
+    }
+    return kKeyCandidates[0];
+}
+
+/* `ldndroid keys [--keys FILE]`: which keys were recognised, never their values. */
+static int keys_report(int argc, char **argv)
+{
+    const char *explicitPath = NULL;
+    int loaded = 0, kek, gen, m00, m12;
+    for (int i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--keys") && i + 1 < argc) explicitPath = argv[++i];
+    }
+    const char *path = find_keys(explicitPath, &loaded);
+    ldn_keys_status(&kek, &gen, &m00, &m12);
+    printf("file:   %s (%s)\n", path, loaded ? "letto" : "NON leggibile");
+    printf("chiavi: kek=%d gen=%d master00=%d master12=%d\n", kek, gen, m00, m12);
+    if (kek && gen && m12) {
+        printf("esito:  OK — la stanza puo' usare le chiavi vere\n");
+        return 0;
+    }
+    printf("esito:  MANCANO — senza queste la stanza parte con chiavi casuali e la Switch\n"
+           "        la rifiuta. Servono aes_kek_generation_source, aes_key_generation_source\n"
+           "        e master_key_12 (master_key_00 e' opzionale).\n");
+    if (!loaded) {
+        printf("        Il file non esiste o non e' leggibile: controlla il percorso con\n"
+               "        ./ldndroid keys --keys /percorso/prod.keys\n");
+    } else if (kek || gen || m12) {
+        printf("        Il file e' leggibile e alcune chiavi ci sono: mancano quelle segnate 0.\n"
+               "        Servono tutte e tre (kek, gen, master12) per far entrare la Switch.\n");
+    } else {
+        printf("        Il file e' leggibile ma nessun nome e' riconosciuto: servono righe tipo\n"
+               "        aes_kek_generation_source = 00112233...  (minuscolo o maiuscolo, va bene)\n"
+               "        oppure la forma ridotta  kek=00112233...  gen=...  master12=...\n");
+    }
+    return 1;
+}
+
 static int host_standalone(int argc, char **argv)
 {
     int channel = 6, visible = 0, pia = 1;
-    const char *name = "LDNDROID", *keysPath = "/data/local/tmp/ldn.keys";
+    const char *name = "LDNDROID", *keysArg = NULL;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--no-pia")) pia = 0; /* flag, no value */
         else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
-        else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysPath = argv[++i];
+        else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysArg = argv[++i];
     }
-    if (access(keysPath, R_OK) == 0) ldn_room_load_keys_file(keysPath);
+    int keysLoaded = 0;
+    const char *keysPath = find_keys(keysArg, &keysLoaded);
     int kek, gen, m00, m12;
     ldn_keys_status(&kek, &gen, &m00, &m12);
     if (!kek || !gen || !m12) {
         fprintf(stderr,
                 "ldndroid host: chiavi LDN assenti (kek=%d gen=%d master12=%d) — parto con\n"
-                "  chiavi casuali di test (la Switch rifiutera' la stanza finche' non metti\n"
-                "  le vere da prod.keys in %s: righe kek=<32hex> gen=<32hex> master12=<32hex>).\n",
+                "  chiavi casuali di test (la Switch rifiutera' la stanza).\n"
+                "  Provato: %s. Diagnosi senza avviare la stanza: ./ldndroid keys\n",
                 kek, gen, m12, keysPath);
+    } else {
+        fprintf(stderr, "ldndroid host: chiavi da %s (kek=%d gen=%d master12=%d)\n", keysPath,
+                kek, gen, m12);
     }
     signal(SIGPIPE, SIG_IGN);
     ldn_room_config_t cfg;
@@ -188,6 +254,9 @@ int main(int argc, char **argv)
         int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
         return failed < 0 ? 2 : failed == 0 ? 0 : 1;
     }
+    if (argc >= 2 && !strcmp(argv[1], "keys")) {
+        return keys_report(argc, argv);
+    }
     if (argc >= 2 && !strcmp(argv[1], "host")) {
         return host_standalone(argc, argv);
     }
@@ -203,6 +272,7 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
+            "       | ldndroid keys [--keys FILE]\n"
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
