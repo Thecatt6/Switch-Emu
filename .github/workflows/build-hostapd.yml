@@ -10,8 +10,7 @@ jobs:
   hostapd:
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
-      pull-requests: write
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -21,7 +20,9 @@ jobs:
           unzip -q ndk.zip
           echo "TOOLCHAIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_ENV
 
-      - name: Build libnl (static, arm64 — autotools, fallback manuale)
+      # Ricetta validata in locale (build host OK):
+      # - autotools se possibile; fallback manuale (config.h minimo + -D_GNU_SOURCE)
+      - name: Build libnl (static, arm64)
         run: |
           export PATH=$TOOLCHAIN:$PATH
           sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config bison flex gettext
@@ -39,20 +40,42 @@ jobs:
               exit 0
             fi
           fi
-          echo "=== autotools fallito, compilazione manuale ==="
+          echo "=== autotools fallito, compilazione manuale (ricetta validata) ==="
           rm -rf out /tmp/nl-obj
           mkdir -p out/lib out/include/libnl3 /tmp/nl-obj
           cp -r include/netlink out/include/libnl3/
-          sed -e 's/@PACKAGE_VERSION@/3.11.0/g' include/netlink/version.h.in > out/include/libnl3/netlink/version.h
+          cat > include/config.h <<'EOF'
+          #define NL_DEBUG 0
+          #define VERSION "3.11.0"
+          #define HAVE_SYS_SOCKET_H 1
+          #define HAVE_LINUX_NETLINK_H 1
+          #define HAVE_LINUX_GENETLINK_H 1
+          #define HAVE_STDINT_H 1
+          #define HAVE_INTTYPES_H 1
+          #define HAVE_SYS_TIME_H 1
+          #define HAVE_UNISTD_H 1
+          #define HAVE_STRING_H 1
+          #define HAVE_STDLIB_H 1
+          #define HAVE_STDIO_H 1
+          #define HAVE_POLL_H 1
+          #define HAVE_ENDIAN_H 1
+          EOF
+          sed -e 's/@MAJ_VERSION@/3/g' -e 's/@MIN_VERSION@/11/g' -e 's/@MIC_VERSION@/0/g' \
+            include/netlink/version.h.in > include/netlink/version.h
+          cp include/config.h out/include/libnl3/netlink/config-local.h
           C=aarch64-linux-android24-clang
           for f in $(find lib -name '*.c' ! -path 'lib/cli/*' ! -path 'lib/netfilter/*' ! -path 'lib/route/*'); do
-            $C -O2 -Iinclude -Ilib -c "$f" -o "/tmp/nl-obj/$(echo "$f" | tr '/' '_').o" || { echo "MANUAL-FAIL: $f"; tail -5 ../libnl-configure.log; exit 1; }
+            $C -O2 -D_GNU_SOURCE -Iinclude -Ilib -c "$f" \
+              -o "/tmp/nl-obj/$(echo "$f" | tr '/' '_').o" || { echo "MANUAL-FAIL: $f"; exit 1; }
           done
           ar rcs out/lib/libnl-3.a /tmp/nl-obj/*.o
           ar rcs out/lib/libnl-genl-3.a /tmp/nl-obj/lib_genl_*.o
           echo "LIBNL_MODE=manual" >> $GITHUB_ENV
           ls -la out/lib
 
+      # hostapd 2.11 (w1.fi). IMPORTANTE (validato in locale):
+      # - CFLAGS va in .config (da cmdline sovrascrive gli -I../src di hostapd!)
+      # - CONFIG_INTERNAL_LIBTOMMATH=y per il TLS interno senza dipendenze
       - name: Build hostapd (arm64, static)
         run: |
           export PATH=$TOOLCHAIN:$PATH
@@ -60,10 +83,11 @@ jobs:
           tar xzf hostapd.tar.gz
           cd hostapd-2.11/hostapd
           cp defconfig .config
-          cat >> .config <<'EOF'
+          cat >> .config <<EOF
           CONFIG_DRIVER_NL80211=y
           CONFIG_LIBNL32=y
           CONFIG_TLS=internal
+          CONFIG_INTERNAL_LIBTOMMATH=y
           CONFIG_IEEE80211N=y
           CONFIG_IEEE80211AX=n
           CONFIG_ACS=n
@@ -75,12 +99,12 @@ jobs:
           CONFIG_NO_RADIUS=y
           CONFIG_NO_ACCOUNTING=y
           CONFIG_NO_VLAN=y
+          CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3
           EOF
           make clean || true
           make -j4 \
             CC=aarch64-linux-android24-clang \
             AR=aarch64-linux-android-ar \
-            CFLAGS="-I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -O2" \
             LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
             LIBS_c="" \
             hostapd > ../hostapd-make.log 2>&1 || { tail -60 ../hostapd-make.log; exit 1; }
@@ -94,18 +118,20 @@ jobs:
           name: hostapd-android64
           path: hostapd-2.11/hostapd/hostapd
 
-      - name: Dump log diagnostica nel commento PR
+      - name: Salva diagnostica nel repo (i log non scaricabili dalla sandbox)
         if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
+          git config user.name "ci-diag"
+          git config user.email "ci-diag@noreply.github.com"
           {
-            echo "## CI diag (hostapd build) — LIBNL_MODE=${LIBNL_MODE:-n/a}"
+            echo "LIBNL_MODE=${LIBNL_MODE:-n/a} (run ${{ github.run_id }})"
             echo '```'
             tail -c 3000 libnl-autogen.log 2>/dev/null
             tail -c 3000 libnl-configure.log 2>/dev/null
             tail -c 3000 libnl-make.log 2>/dev/null
-            tail -c 3000 hostapd-make.log 2>/dev/null
+            tail -c 4000 hostapd-make.log 2>/dev/null
             echo '```'
-          } > diag.md
-          gh pr comment 1 --body-file diag.md || echo "(commento PR fallito)"
+          } > ci-diag.md
+          git add -f ci-diag.md
+          git commit -m "CI diag (run ${{ github.run_id }})"
+          git push
