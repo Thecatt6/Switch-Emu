@@ -724,6 +724,12 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         if (rand_bytes(random16, 16)) return -EIO;
         ldn_keys_store("master_key_12", random16);
         emit("LDN_ROOM keys=random (test mode: senza prod.keys la Switch rifiuta la stanza)");
+    } else {
+        int kek, gen, m00, m12;
+        ldn_keys_status(&kek, &gen, &m00, &m12);
+        /* a real Switch needs the genuine values, everything else stays random */
+        emit("LDN_ROOM keys=prod.keys (kek=%d gen=%d master00=%d master12=%d)", kek, gen, m00,
+             m12);
     }
     memset(&room, 0, sizeof(room));
     room.udpFd = room.pktFd = room.dhcpFd = -1;
@@ -866,34 +872,50 @@ int ldn_room_load_keys_file(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return -errno;
-    char line[128];
-    int error = 0;
+    char line[512];
+    int error = 0, found = 0;
     while (fgets(line, sizeof(line), f)) {
         char *end = strpbrk(line, "\r\n");
         if (end) *end = 0;
         char *eq = strchr(line, '=');
         if (!eq) continue;
         *eq = 0;
-        const char *name = line, *hex = eq + 1;
-        if (strlen(hex) != 32) continue;
-        static const char *digits = "0123456789abcdef";
-        uint8_t value[16];
+        /* prod.keys style: "aes_kek_generation_source = 0123…"; our own: "kek=0123…" */
+        char *name = line, *value = eq + 1;
+        while (*name == ' ' || *name == '\t') ++name;
+        for (char *q = name; *q; ++q)
+            if (*q == ' ' || *q == '\t') { *q = 0; break; }
+        while (*value == ' ' || *value == '\t') ++value;
+        char *tail = value;
+        while (*tail) ++tail;
+        while (tail > value && (tail[-1] == ' ' || tail[-1] == '\t')) *--tail = 0;
+        if (strlen(value) != 32) continue;
+        uint8_t bytes[16];
         int ok = 1;
         for (int i = 0; i < 16; ++i) {
             int hi = -1, lo = -1;
             for (int d = 0; d < 16; ++d) {
-                if (hex[2 * i] == digits[d] || hex[2 * i] == (char)(digits[d] - 32)) hi = d;
-                if (hex[2 * i + 1] == digits[d] || hex[2 * i + 1] == (char)(digits[d] - 32)) lo = d;
+                const char *digits = "0123456789abcdef";
+                if (value[2 * i] == digits[d] || value[2 * i] == (char)(digits[d] - 32)) hi = d;
+                if (value[2 * i + 1] == digits[d] || value[2 * i + 1] == (char)(digits[d] - 32))
+                    lo = d;
             }
             if (hi < 0 || lo < 0) { ok = 0; break; }
-            value[i] = (uint8_t)(hi << 4 | lo);
+            bytes[i] = (uint8_t)(hi << 4 | lo);
         }
         if (!ok) continue;
-        if (!strcmp(name, "kek")) ldn_keys_store("aes_kek_generation_source", value);
-        else if (!strcmp(name, "gen")) ldn_keys_store("aes_key_generation_source", value);
-        else if (!strcmp(name, "master00")) ldn_keys_store("master_key_00", value);
-        else if (!strcmp(name, "master12")) ldn_keys_store("master_key_12", value);
+        const char *key = NULL;
+        if (!strcmp(name, "kek") || !strcmp(name, "aes_kek_generation_source")) key = "aes_kek_generation_source";
+        else if (!strcmp(name, "gen") || !strcmp(name, "aes_key_generation_source"))
+            key = "aes_key_generation_source";
+        else if (!strcmp(name, "master00") || !strcmp(name, "master_key_00")) key = "master_key_00";
+        else if (!strcmp(name, "master12") || !strcmp(name, "master_key_12")) key = "master_key_12";
+        if (!key) continue;
+        if (ldn_keys_store(key, bytes) != 0) error = -EINVAL; /* 0 = stored */
+        else ++found;
     }
     fclose(f);
+    /* prod.keys carries hundreds of keys: report how many of ours were in there */
+    if (found) fprintf(stderr, "ldndroid: %d chiavi LDN caricate da %s\n", found, path);
     return error;
 }

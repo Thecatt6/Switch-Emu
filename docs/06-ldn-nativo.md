@@ -169,3 +169,36 @@ Cose utili da sapere se il telefono non la vede o non entra:
 - **Righe di stato** ogni 15 s: `LDN_ROOM status ch=6 hidden=1 sta=1/1`; all'associazione
   `LDN_ROOM sta seen <mac>` (basta un frame L2 qualsiasi del dispositivo).
 - Indirizzi: host sempre `169.254.S.1`, i partecipanti da `.2` in su (`S` = ultimo byte dell'SSID).
+
+## Fase 3 — chiavi vere da `prod.keys` e Switch reale
+
+`ldndroid host --keys /sdcard/prod.keys` accetta **direttamente** un `prod.keys` (nomi completi,
+spazi e hex maiuscolo compresi): servono `aes_kek_generation_source`,
+`aes_key_generation_source`, `master_key_12` (`master_key_00` è opzionale) — tutte chiavi già
+presenti nel dump standard. In alternativa un file ridotto:
+
+```sh
+grep -iE '^(aes_kek_generation_source|aes_key_generation_source|master_key_00|master_key_12)' \
+  /sdcard/prod.keys > /data/local/tmp/ldn.keys
+```
+
+All'avvio il log dice quali chiavi sono state riconosciute:
+
+```
+LDN_ROOM keys=prod.keys (kek=1 gen=1 master00=1 master12=1)   # vero: la Switch può entrare
+LDN_ROOM keys=random (test mode: …)                            # solo test col telefono
+```
+
+Verifiche fatte sul codice prima del test con la console (`52ce9f5`…): l'advertisement
+(header 68 byte, AAD = session info + ver/enc/size + nonce, tag GCM a 0x28, dati a 0x38) e la
+coppia auth request/response (`0x88b7`, payload cifrato con la chiave derivata dal
+`joiner_random`, challenge HMAC-SHA256 su 720/208 byte) sono **byte per byte identici** a
+GB-Link `firmware/common/ldn_host.c`, il riferimento che funziona con le console.
+
+Note per il test reale:
+
+- LDN **v3** (fw 6.0–18.1) è quello implementato. Una console su fw 19+ parla **v4** (sessioni
+  GCM, chiavi master diverse) e potrebbe ignorare la nostra stanza: se la Switch non la vede,
+  il primo sospetto è la versione del firmware, non il Wi-Fi.
+- La Switch non fa DHCP: il lease serve solo ai telefoni. Una console che entra compare come
+  `LDN_ROOM auth request name=… app=… platform=…` e poi `LDN_ROOM member joined index=…`.
