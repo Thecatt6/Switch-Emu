@@ -207,8 +207,6 @@ static int write_hostapd_config(void)
 {
     char ssidHex[33];
     hex16(room.ssid, ssidHex);
-    char keyHex[33];
-    hex16(room.ccmpKey, keyHex);
     FILE *conf = fopen(HOSTAPD_CONF, "w");
     if (!conf) return -errno;
     fprintf(conf, "interface=wlan0\n");
@@ -217,10 +215,11 @@ static int write_hostapd_config(void)
     fprintf(conf, "channel=%d\n", room.channel);
     fprintf(conf, "hw_mode=g\n");
     fprintf(conf, "auth_algs=1\n");
-    fprintf(conf, "wpa=2\n");
-    fprintf(conf, "wpa_key_mgmt=WPA-PSK\n");
-    fprintf(conf, "rsn_pairwise=CCMP\n");
-    fprintf(conf, "wpa_psk=%s\n", keyHex);
+    /* OPEN SYSTEM, no WPA: kinnay/LDN — a Switch joins "using the open system
+     * authentication method", then performs the LDN auth (0x88b7, encrypted at
+     * LDN-payload level with the M4 key ladder) and speaks normal UDP. GB-Link
+     * fakes a WPA2 IE only to satisfy the ESP-IDF supplicant; a real 4-way would
+     * never complete because the Switch's LDN stack does not do EAPOL. */
     fprintf(conf, "ignore_broadcast_ssid=1\n"); /* hidden, as a Switch's room */
     fprintf(conf, "beacon_int=100\n");
     fprintf(conf, "ieee80211n=0\n");            /* 802.11b/g, no HT elements */
@@ -593,13 +592,10 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         return error;
     }
     {
-        char ssidHex[33], keyHex[33];
+        char ssidHex[33];
         hex16(room.ssid, ssidHex);
-        hex16(room.ccmpKey, keyHex);
-        /* the room's own credentials are public to its joiners: they travel in the
-         * advertisement; printing them here serves the test operator */
-        emit("LDN_ROOM ap enabled ssid=%s psk=%s ch=%d ip=%s", ssidHex, keyHex, room.channel,
-             room.ip);
+        emit("LDN_ROOM ap enabled ssid=%s ch=%d ip=%s (rete APERTA nascosta)", ssidHex,
+             room.channel, room.ip);
     }
     run_cmd("ip addr add %s/24 dev wlan0 2>/dev/null", room.ip);
 
