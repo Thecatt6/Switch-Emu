@@ -25,8 +25,10 @@ In GB-Link il ponte è l'ESP32 (`pia_bridge.c` + `pia_host.c` + `pia_link.c` + `
 |---|---|---|
 | `ldn_pia_crypto.{h,c}` | envelope datagramma (magic `32 ab 98 64`, tag GCM **8 byte**, nonce = netId ⊕ IP sorgente + seed), CRC32, zstd raw block | ✅ **fatto** |
 | decoder zstd | leggere i corpi **compressi** della console | ✅ **fatto** (vendorizzato 1.5.6, BSD-3) |
-| `pia_link` | framing RFU1 (kind 6/7) ↔ flusso Pia | ⏳ |
-| `pia_host` | stato sessione Pia: join, ack affidabili, sync stanza, membri | ⏳ |
+| `ldn_pia_message.{h,c}` | messaggi Pia: `bit(size/proto/flags/skip)` + size BE + protocollo + payload (protocol 10 = dati di gioco) | ✅ **fatto** |
+| `ldn_pia_link.{h,c}` | framing RFU1: `WT` (dati), `WK` (ack), `WC` (connect), `WA`/`WD` (join/leave), con rifiuto di frame ignoti o troncati | ✅ **fatto** (crediti e finestra: ⏳) |
+| `ldn_pia_session.{h,c}` | sessione **tollerante**: decifra, deduplica (ring 512), scompatta, smista i messaggi, coda di uscita con retry e descarico, contatori | ✅ **fatto** (main loop del `pia_host`: ⏳) |
+| `ldn_pia_bridge.{h,c}` | glue stanza ↔ sessione ↔ frame W: datagrammi della console → emulatore, payload dell'emulatore → console | ✅ **fatto**, **acceso** in `host` e in serve (`LDN_PIA_STARTED`) |
 | `trade_shim` | compensa la differenza di ritmo GBA↔Switch (passo di standby extra dopo uno scambio, reinvii, scarto dei report del d-pad) | ⏳ |
 | `pia_bridge` | glue: beacon RFU ↔ app data della stanza, presenza Union Room, host/join | ⏳ |
 
@@ -51,7 +53,20 @@ Ogni modulo è compilato **dentro** il demone con il suo self-test, quindi si pr
 ./ldndroid selftest crypto-ladder   # key ladder, advertisement, auth
 ./ldndroid selftest appdata         # app data FRLG (header Pia + record base85)
 ./ldndroid selftest pia-crypto      # envelope Pia, CRC32, zstd (raw + decoder)
+./ldndroid selftest pia-modules     # messaggi, frame W e sessione, con console simulata
+./ldndroid selftest pia-bridge      # stanza ↔ sessione ↔ frame W (console ed emulatore simulati)
 ```
+
+`pia-modules` non si ferma al primo errore: ogni controllo stampa `ok`/`FAIL` e la riga
+finale dice quanti ne sono caduti, così un run solo mostra *tutti* i problemi. La console
+simulata usa la stessa crittografia, quindi il test verifica anche il round-trip completo
+(il nostro datagramma viene decifrato, scompattato e riletto come messaggi).
+
+`pia-bridge` va oltre: prende un datagramma "dalla stanza", controlla che ne esca un frame `WT`
+per l'emulatore con dentro il payload originale, poi prende un frame `WT` "dall'emulatore" e
+controlla che la console simulata riesca a decifrare ciò che gli arriva — più un frame spazzatura
+che deve solo incrementare `bad`. Nessuna radio, nessun root: i due sink (`set_frame_sink`,
+`set_datagram_sink`) sostituiscono filo e stanza.
 
 Esce `0` se il modulo passa, `1` se qualche controllo fallisce, `2` con un nome sconosciuto
 (elenca i moduli disponibili). I check sono gli stessi che la CI esegue come binari separati
@@ -63,9 +78,27 @@ Esce `0` se il modulo passa, `1` se qualche controllo fallisce, `2` con un nome 
 1. ~~decoder zstd~~: fatto, vendorizzato (`third_party/zstd`, solo decompressione,
    single-thread, niente formati legacy) e verificato con vettori compressi prodotti da
    un'implementazione indipendente.
-2. `pia_link`: port del framing RFU1 (608 righe) + test con frame sintetici.
-3. `pia_host`: macchina a stati della sessione (1274 righe), testabile con un peer simulato.
+2. ~~`pia_link`~~: fatto (framing, 5 tipi di frame + rifiuti). Restano **crediti/ack** e la
+   finestra di trasmissione del `pia_host` vero (1274 righe): la sessione attuale manda un
+   messaggio per datagramma con retry a 120 ms e scarta dopo 3 tentativi — sufficiente per il
+   primo scambio, da raffinare se il campo mostra perdite.
+3. `pia_host`: join/leave dei membri e sincronizzazione di stanza; oggi la sessione
+   registra i membri e ricorda l'ultimo che ha parlato (`peerId`), che è quanto serve al
+   primo scambio.
 4. `trade_shim` + `pia_bridge` (3098 righe): l'ultimo miglio, da tarare **solo** col test reale.
+
+## Cosa si vede adesso sul campo
+
+Con `./ldndroid host` (o `LDN_BRIDGE_START` dall'app) il ponte Pia parte da solo:
+
+- ogni datagramma che arriva nella stanza viene provato a decifrare: se è Pia, i messaggi
+  vengono inoltrati all'emulatore come frame `WT` (kind 6); se non lo è, il contatore
+  `room drop` cresce e la stanza continua;
+- `./ldndroid host --no-pia` spegne il ponte e lascia il percorso grezzo (kind 4/5), utile
+  per confrontare;
+- `LDN_PIA_STATUS` dall'app restituisce `LDN_PIA_STATS rx=… dec-fail=… dup=… p10=…
+  | tx=… retry=… drop=… | toRoom=… toWire=…`: è lì che si legge se la console sta
+  davvero parlando Pia (atteso: `dec-fail` fermo a 0 e `p10` che sale).
 
 Nessuno di questi passi richiede la console accesa: 1–3 si verificano con self-test e con un
 peer simulato; il 4 richiede il campo.

@@ -11,6 +11,7 @@
 #include "ldn_wire.h"
 #include "ldn_keys.h"
 #include "ldn_appdata.h"
+#include "ldn_pia_bridge.h"
 #include "ldn_room.h"
 #include "wifi.h"
 
@@ -178,8 +179,20 @@ void ldnd_dispatch(const char *line)
             cfg.app_data_len = appLen;
         }
         int error = ldn_room_start(&cfg);
-        if (error) ldn_wire_printf("LDN_ERROR ROOM %s\n", strerror(-error));
-        else ldn_wire_printf("LDN_BRIDGE_STARTED\n");
+        if (error) {
+            ldn_wire_printf("LDN_ERROR ROOM %s\n", strerror(-error));
+        } else {
+            /* from here the room's datagrams go through Pia: decrypted if they are a
+             * console's session traffic, and the emulator gets W frames (kinds 6/7) */
+            uint8_t ssid[16];
+            ldn_room_ssid(ssid);
+            if (ldn_pia_bridge_start(ssid, ldn_room_ip()) == 0) {
+                ldn_wire_printf("LDN_PIA_STARTED host id=1\n");
+            } else {
+                ldn_wire_printf("LDN_PIA_ERROR start refused (room keeps raw UDP)\n");
+            }
+            ldn_wire_printf("LDN_BRIDGE_STARTED\n");
+        }
         return;
     }
     if (!strncmp(line, "LDN_CONFIG ", 11)) {
@@ -212,7 +225,14 @@ void ldnd_dispatch(const char *line)
         }
         return;
     }
+    if (!strcmp(line, "LDN_PIA_STATUS")) {
+        char status[512];
+        ldn_pia_bridge_status(status, sizeof(status));
+        ldn_wire_printf("LDN_PIA_STATS %s\n", status);
+        return;
+    }
     if (!strcmp(line, "LDN_STOP")) {
+        if (ldn_pia_bridge_running()) ldn_pia_bridge_stop();
         if (ldn_room_running()) ldn_room_stop();
         ldn_wire_printf("LDN_STOPPED\n");
         return;

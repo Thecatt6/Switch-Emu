@@ -17,6 +17,7 @@
 #include "ldn_keys.h"
 #include "ldn_appdata.h"
 #include "ldn_selftest.h"
+#include "ldn_pia_bridge.h"
 #include "ldn_room.h"
 #include "ldn_wire.h"
 #include "transport.h"
@@ -43,10 +44,11 @@ static void on_host_signal(int signalNumber)
 
 static int host_standalone(int argc, char **argv)
 {
-    int channel = 6, visible = 0;
+    int channel = 6, visible = 0, pia = 1;
     const char *name = "LDNDROID", *keysPath = "/data/local/tmp/ldn.keys";
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--no-pia")) pia = 0; /* flag, no value */
         else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysPath = argv[++i];
@@ -95,6 +97,16 @@ static int host_standalone(int argc, char **argv)
         fprintf(stderr, "ldndroid host: stanza non avviata (%s)\n", strerror(-error));
         return 1;
     }
+    /* Pia bridge: decrypts what the consoles send and answers them. Off only with --no-pia. */
+    if (pia) {
+        uint8_t ssid[16];
+        ldn_room_ssid(ssid);
+        if (ldn_pia_bridge_start(ssid, ldn_room_ip()) == 0) {
+            fprintf(stderr, "ldndroid: bridge Pia attivo (decifra e risponde alle console)\n");
+        } else {
+            fprintf(stderr, "ldndroid: bridge Pia non avviato (vedi sopra); la stanza resta su\n");
+        }
+    }
     fprintf(stderr,
             "ldndroid: stanza attiva (ch %d, %s). SSID esadecimale %s. Ctrl+C per fermare\n"
             "  (ferma anche hostapd: niente processi orfani che occupano wlan0).\n",
@@ -108,6 +120,7 @@ static int host_standalone(int argc, char **argv)
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
     while (!g_hostStop) pause();
+    ldn_pia_bridge_stop();
     ldn_room_stop();
     fprintf(stderr, "ldndroid: stanza fermata.\n");
     return 0;
@@ -145,7 +158,9 @@ static int serve(int port)
          * it after opening the link. */
         ldn_wire_enable();
         ldn_room_set_event(room_event_to_wire);
-        ldn_room_set_udp_in(room_udp_to_wire);
+        /* with the Pia bridge running the room's datagrams belong to it */
+        if (ldn_pia_bridge_running()) ldn_pia_bridge_attach();
+        else ldn_room_set_udp_in(room_udp_to_wire);
         static uint8_t buffer[4096];
         ssize_t got;
         while ((got = read(client, buffer, sizeof(buffer))) > 0) {
@@ -155,6 +170,7 @@ static int serve(int port)
         }
         ldnd_transport_set(-1);
         close(client);
+        if (ldn_pia_bridge_running()) ldn_pia_bridge_stop();
         fprintf(stderr, "ldndroid: app disconnessa\n");
     }
 }
@@ -188,10 +204,12 @@ int main(int argc, char **argv)
     fprintf(stderr,
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
             "       | ldndroid host [--channel N] [--name X]\n"
-            "       [--keys FILE] [--visible]\n"
+            "       [--keys FILE] [--visible] [--no-pia]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
-            "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto, all)\n"
+            "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
+            "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"
+            "             pia-modules, all)\n"
             "       | ldndroid serve [--port N]\n");
     return 2;
 }

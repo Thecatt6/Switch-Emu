@@ -13,6 +13,8 @@
 int ldn_test_keys(void);
 int ldn_test_appdata(void);
 int ldn_test_pia_crypto(void);
+int ldn_test_pia_modules(void);
+int ldn_test_pia_bridge(void);
 
 typedef struct {
     const char *name;

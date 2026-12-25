@@ -919,6 +919,11 @@ int ldn_room_running(void) { return room.running; }
 
 const char *ldn_room_ip(void) { return room.ip; }
 
+void ldn_room_ssid(uint8_t out[16])
+{
+    if (out) memcpy(out, room.ssid, 16);
+}
+
 void ldn_room_set_event(void (*fn)(const char *)) { room.onEvent = fn; }
 
 void ldn_room_set_udp_in(void (*fn)(const uint8_t ip[4], const uint8_t *data, size_t len))

@@ -32,6 +32,8 @@ int ldn_room_start(const ldn_room_config_t *cfg);
 void ldn_room_stop(void);
 int ldn_room_running(void);
 const char *ldn_room_ip(void);
+/* The 16 SSID bytes we generated (the Pia netId derives from them). */
+void ldn_room_ssid(uint8_t out[16]);
 
 /* Events (member joined/left, errors) as one text line; UDP datagrams from room
  * members. In serve mode these are wired to the mGBA link; standalone prints. */

@@ -9,6 +9,8 @@ static const ldn_selftest_module kModules[] = {
     {"crypto-ladder", "key ladder, advertisement, auth request/response", ldn_test_keys},
     {"appdata", "FRLG room application data (Pia header + base-85 record)", ldn_test_appdata},
     {"pia-crypto", "Pia datagram envelope, CRC32, zstd raw block + decoder", ldn_test_pia_crypto},
+    {"pia-modules", "Pia messages, W frames and the tolerant session (cross-tested)", ldn_test_pia_modules},
+    {"pia-bridge", "bridge: room datagrams <-> Pia session <-> W frames", ldn_test_pia_bridge},
 };
 
 const ldn_selftest_module *ldn_selftest_modules(int *count)

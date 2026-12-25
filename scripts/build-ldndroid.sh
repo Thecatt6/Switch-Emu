@@ -24,9 +24,11 @@ third_party/zstd/lib/common/xxhash.c third_party/zstd/lib/common/zstd_common.c \
 third_party/zstd/lib/decompress/huf_decompress.c third_party/zstd/lib/decompress/zstd_ddict.c \
 third_party/zstd/lib/decompress/zstd_decompress.c \
 third_party/zstd/lib/decompress/zstd_decompress_block.c"
-TEST_SOURCES="test_ldn_keys.c test_ldn_appdata.c test_ldn_pia_crypto.c"
+TEST_SOURCES="test_ldn_keys.c test_ldn_appdata.c test_ldn_pia_crypto.c test_ldn_pia_modules.c \
+test_ldn_pia_bridge.c"
 SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c \
-ldn_room.c ldn_appdata.c ldn_pia_crypto.c ldn_selftest.c $TEST_SOURCES $ZSTD_SOURCES"
+ldn_room.c ldn_appdata.c ldn_pia_crypto.c ldn_pia_message.c ldn_pia_link.c ldn_pia_session.c \
+ldn_pia_bridge.c ldn_selftest.c $TEST_SOURCES $ZSTD_SOURCES"
 # the vendored decoder only needs decompression, single-threaded, no legacy formats
 DEFS="-I. -DZSTD_LEGACY_SUPPORT=0 -DZSTD_MULTITHREAD=0 -DZSTD_DISABLE_ASM"
 
@@ -45,6 +47,16 @@ host_build() {
       ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_pia_crypto" test_ldn_pia_crypto.c ldn_pia_crypto.c \
         ldn_crypto.c $ZSTD_SOURCES && "$SRC/bin/host/test_ldn_pia_crypto" )
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+        -o "$SRC/bin/host/test_ldn_pia_modules" test_ldn_pia_modules.c ldn_pia_message.c \
+        ldn_pia_link.c ldn_pia_session.c ldn_pia_crypto.c ldn_crypto.c $ZSTD_SOURCES \
+        && "$SRC/bin/host/test_ldn_pia_modules" )
+    # the bridge touches the room and the wire, so this test links them (still no radio)
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+        -o "$SRC/bin/host/test_ldn_pia_bridge" test_ldn_pia_bridge.c ldn_pia_bridge.c \
+        ldn_pia_session.c ldn_pia_message.c ldn_pia_link.c ldn_pia_crypto.c ldn_crypto.c \
+        ldn_room.c ldn_appdata.c ldn_keys.c ldn_wire.c transport.c wifi.c wifi_probe.c \
+        $ZSTD_SOURCES -lpthread && "$SRC/bin/host/test_ldn_pia_bridge" )
 }
 
 find_cc() {
