@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51694308768)
+LIBNL_MODE=manual (run 51694549719)
 ```
 configure.ac:9: installing 'build-aux/install-sh'
 configure.ac:9: installing 'build-aux/missing'
@@ -63,56 +63,68 @@ libnl 3.11.0 configuration:
     check: no
     CXX: g++ (only used for tests)
 
-)_  ;N__
-o_N      nso| n)n^u;n
-l
-ul      l | l_^ _
-_s_)s;)
-;      
-|       ^| 
-^
-In file included from In file included from In file included from lib/cache_mngr.cIn file included from lib/attr.clib/addr.c:lib/cache.c::29:624:
-46:
+orrkk((ccoonnsstt  cchhar* _Noanrn*u l_lN o_n_nsu)l;l
+       _| _^s
+);
+      | ^
+In file included from In file included from lib/cache_mngr.clib/addr.c::2924:
 :
-In file included from :
-In file included from In file included from ./include/nl-default.hIn file included from ./include/nl-default.h./include/nl-default.h:./include/nl-default.h::8:88:
-8:
+In file included from In file included from ./include/nl-default.h./include/nl-default.h::88:
 :
-./include/base/nl-base-utils.h:
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h:./include/base/nl-base-utils.h::669:669669:669::17:1717:17:: :  error:  error: error: use of undeclared identifier 'in_addr_t'error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
-use of undeclared identifier 'in_addr_t'
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h::669669::1717::  error: error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
 
+    669669 |  |                                 rreettuurrnn  ssiizzeeooff((iinn__aaddddrr__tt));;
 
-  669     |   669669        669 |  |          |                 r                        e        rrtreeuettrtuunurr rnnsn  i sszsiieizzozeefeoo(offif((n(ii_innan__d_aadaddrddd_drrtr__)_tt;t))
-);;      ;
+            | |                               ^                              ^
 
-| 
-                                          ^      | | 
-|                               ^                              ^                              ^
+In file included from In file included from lib/attr.clib/cache.c::646:
+:
+In file included from In file included from ./include/nl-default.h./include/nl-default.h::88:
+:
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h::669669::1717::  error: error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
 
+    669669 |  |                                 rreettuurrnn  ssiizzeeooff((iinn__aaddddrr__tt));;
 
-./include/base/nl-base-utils.h:678:2: ./include/base/nl-base-utils.herror: :unknown type name 'in_addr_t'678
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h:  ::2678678678: | ::         22error: i::unknown type name 'in_addr_t'n  
-_error: error: a  unknown type name 'in_addr_t'unknown type name 'in_addr_t'd678
+            | |                               ^                              ^
 
-d | r            _678678it |  | n                 _aiiadnndd__draar4dd_;ddt
-rr       __a| ttd        ^  d
-aardd4dd;rr
-44      ;;| 
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
 
-        ^            
-| |         ^        ^
+    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
 
-8 errors generated.
+            | |         ^        ^
+
+./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
+
+    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
+
+            | |         ^        ^
+
 8 errors generated.
 8 errors generated.
 8 errors generated.
 make: *** [Makefile:4317: lib/libnl_3_la-addr.lo] Error 1
 make: *** Waiting for unfinished jobs....
+8 errors generated.
 make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
 make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
 make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
-'virtual:world', not found
+PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/md5.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/crypto/sha1-internal.c
+  CC  ../src/crypto/md5-internal.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/tls/bignum.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
@@ -134,11 +146,11 @@ Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/crypto/des-internal.c
+  CC  ../src/crypto/sha256-prf.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha256-prf.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -148,12 +160,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha384-internal.c
+  CC  ../src/crypto/sha256-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha256-internal.c
+  CC  ../src/crypto/sha384-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -189,11 +201,11 @@ Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/pasn/pasn_responder.c
-  CC  ../src/ap/ap_list.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/ap/ap_list.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -213,17 +225,5 @@ Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/ap/dfs.c
   CC  ../src/ap/ieee802_11.c
   CC  ../src/ap/acs.c
-ld.lld: error: undefined symbol: pow
->>> referenced by acs.c:392 (../src/ap/acs.c:392)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
->>> referenced by acs.c:394 (../src/ap/acs.c:394)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
->>> referenced by acs.c:395 (../src/ap/acs.c:395)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
-
-ld.lld: error: undefined symbol: exp2
->>> referenced by acs.c:394 (../src/ap/acs.c:394)
->>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/ap/acs.o:(acs_scan_complete)
-clang: error: linker command failed with exit code 1 (use -v to see invocation)
-make: *** [Makefile:1310: hostapd] Error 1
+  LD  hostapd
 ```
