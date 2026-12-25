@@ -54,6 +54,7 @@ static struct {
     uint32_t advNonce;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
+    unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
     uint8_t adv[1536];
     size_t advLen;
     uint8_t appData[LDN_MAX_APP_DATA];
@@ -239,8 +240,9 @@ static void kill_stale_hostapd(void)
 {
     if (run_cmd("pkill -f '%s' 2>/dev/null", HOSTAPD_CONF) != 0) {
         /* no pkill on this toybox: walk /proc */
-        run_cmd("for d in /proc/[0-9]*; do tr '\\0' ' ' < $d/cmdline 2>/dev/null | "
-                "grep -q '%s' && kill ${d#/proc/} 2>/dev/null; done; true", HOSTAPD_CONF);
+        run_cmd("for d in /proc/[0-9]*; do [ -r $d/cmdline ] || continue; "
+                "tr '\\0' ' ' < $d/cmdline 2>/dev/null | grep -q '%s' && "
+                "kill ${d#/proc/} 2>/dev/null; done 2>/dev/null; true", HOSTAPD_CONF);
     }
     usleep(400 * 1000);
 }
@@ -622,7 +624,14 @@ static void send_advertisement(void)
     memcpy(frame + 10, room.apMac, 6);
     memcpy(frame + 16, kBroadcast, 6);
     memcpy(frame + 24, room.adv, room.advLen);
-    wifi_send_frame(frame, 24 + room.advLen, 0);
+    int error = wifi_send_frame(frame, 24 + room.advLen, 0);
+    if (error < 0) {
+        if (!room.advFail++) /* first failure only: the loop repeats 10x a second */
+            emit("LDN_ROOM_ERROR ADV_SEND %d (%s) — il driver rifiuta l'advertisement",
+                 error, strerror(error < 0 ? -error : error));
+    } else {
+        ++room.advOk;
+    }
 }
 
 /* any L2 frame from a non-host MAC means a station is on the air: immediate feedback
@@ -700,8 +709,8 @@ static void *room_loop(void *arg)
             int stations = 0;
             for (int i = 0; i < room.memberCount; ++i)
                 if (room.members[i].leased || room.members[i].authenticated) ++stations;
-            emit("LDN_ROOM status ch=%d hidden=%d sta=%d/%d", room.channel, !room.visible,
-                 stations, room.memberCount);
+            emit("LDN_ROOM status ch=%d hidden=%d sta=%d/%d adv=%u/%u", room.channel,
+                 !room.visible, stations, room.memberCount, room.advOk, room.advFail);
         }
     }
     return NULL;
