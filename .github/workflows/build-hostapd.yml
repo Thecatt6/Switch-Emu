@@ -18,29 +18,40 @@ jobs:
           unzip -q ndk.zip
           echo "TOOLCHAIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_ENV
 
-      - name: Build libnl (static, arm64)
+      - name: Build libnl (static, arm64 — autotools, fallback manuale)
         run: |
-          set -x
-          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config bison flex gettext
           export PATH=$TOOLCHAIN:$PATH
+          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake libtool pkg-config bison flex gettext
           curl -sL -o libnl.tar.gz https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz
           tar xzf libnl.tar.gz
           cd libnl-libnl3_11_0
-          ./autogen.sh > ../libnl-autogen.log 2>&1 || { cat ../libnl-autogen.log; exit 1; }
-          ./configure \
-            --host=aarch64-linux-android \
-            CC=aarch64-linux-android24-clang \
-            --enable-static --disable-shared \
-            --disable-cli --disable-pthreads --disable-docs \
-            --prefix=$PWD/out > ../libnl-configure.log 2>&1 || { tail -60 ../libnl-configure.log; exit 1; }
-          make -j4 > ../libnl-make.log 2>&1 || { tail -60 ../libnl-make.log; exit 1; }
-          make install > ../libnl-install.log 2>&1 || { tail -40 ../libnl-install.log; exit 1; }
+          if ./autogen.sh > ../libnl-autogen.log 2>&1; then
+            if ./configure --host=aarch64-linux-android CC=aarch64-linux-android24-clang \
+                 --enable-static --disable-shared --disable-cli --disable-pthreads --disable-docs \
+                 --prefix=$PWD/out > ../libnl-configure.log 2>&1 && \
+               make -j4 > ../libnl-make.log 2>&1 && \
+               make install > ../libnl-install.log 2>&1; then
+              echo "LIBNL_MODE=autotools" >> $GITHUB_ENV
+              ls -la out/lib
+              exit 0
+            fi
+          fi
+          echo "=== autotools fallito, compilazione manuale ==="
+          rm -rf out /tmp/nl-obj
+          mkdir -p out/lib out/include/libnl3 /tmp/nl-obj
+          cp -r include/netlink out/include/libnl3/
+          sed -e 's/@PACKAGE_VERSION@/3.11.0/g' include/netlink/version.h.in > out/include/libnl3/netlink/version.h
+          C=aarch64-linux-android24-clang
+          for f in $(find lib -name '*.c' ! -path 'lib/cli/*' ! -path 'lib/netfilter/*' ! -path 'lib/route/*'); do
+            $C -O2 -Iinclude -Ilib -c "$f" -o "/tmp/nl-obj/$(echo "$f" | tr '/' '_').o" || { echo "MANUAL-FAIL: $f"; tail -5 ../libnl-configure.log; exit 1; }
+          done
+          ar rcs out/lib/libnl-3.a /tmp/nl-obj/*.o
+          ar rcs out/lib/libnl-genl-3.a /tmp/nl-obj/lib_genl_*.o
+          echo "LIBNL_MODE=manual" >> $GITHUB_ENV
           ls -la out/lib
-          echo "libnl build ok"
 
       - name: Build hostapd (arm64, static)
         run: |
-          set -x
           export PATH=$TOOLCHAIN:$PATH
           curl -sL -o hostapd.tar.gz https://w1.fi/releases/hostapd-2.11.tar.gz
           tar xzf hostapd.tar.gz
@@ -69,7 +80,7 @@ jobs:
             CFLAGS="-I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -O2" \
             LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
             LIBS_c="" \
-            hostapd > ../hostapd-make.log 2>&1 || { tail -80 ../hostapd-make.log; exit 1; }
+            hostapd > ../hostapd-make.log 2>&1 || { tail -60 ../hostapd-make.log; exit 1; }
           aarch64-linux-android-strip hostapd
           file hostapd
           ls -la hostapd
@@ -80,12 +91,18 @@ jobs:
           name: hostapd-android64
           path: hostapd-2.11/hostapd/hostapd
 
-      - uses: actions/upload-artifact@v4
+      - name: Dump log diagnostica nel commento PR
         if: failure()
-        with:
-          name: hostapd-build-logs
-          path: |
-            libnl-*.log
-            hostapd-make.log
-            libnl-libnl3_11_0/config.log
-          if-no-files-found: ignore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## CI diag (hostapd build) — LIBNL_MODE=${LIBNL_MODE:-n/a}"
+            echo '```'
+            tail -c 3000 libnl-autogen.log 2>/dev/null
+            tail -c 3000 libnl-configure.log 2>/dev/null
+            tail -c 3000 libnl-make.log 2>/dev/null
+            tail -c 3000 hostapd-make.log 2>/dev/null
+            echo '```'
+          } > diag.md
+          gh pr comment 1 --body-file diag.md || echo "(commento PR fallito)"
