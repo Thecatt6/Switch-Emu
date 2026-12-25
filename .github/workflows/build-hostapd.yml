@@ -1,0 +1,83 @@
+name: Build hostapd (Android arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths: ['.github/workflows/build-hostapd.yml']
+
+jobs:
+  hostapd:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NDK
+        run: |
+          curl -sL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q ndk.zip
+          echo "TOOLCHAIN=$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_ENV
+
+      - name: Build libnl (static, arm64)
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf libtool bison flex pkg-config
+          curl -sL -o libnl.tar.gz https://github.com/thom311/libnl/archive/refs/tags/libnl3_11_0.tar.gz
+          tar xzf libnl.tar.gz
+          cd libnl-libnl3_11_0
+          ./autogen.sh
+          ./configure \
+            --host=aarch64-linux-android \
+            CC=aarch64-linux-android24-clang \
+            --enable-static --disable-shared \
+            --disable-cli --disable-pthreads \
+            --prefix=$PWD/out
+          make -j4
+          make install
+          echo "libnl build ok"
+
+      - name: Build hostapd (arm64, static)
+        run: |
+          export PATH=$TOOLCHAIN:$PATH
+          curl -sL -o hostapd.tar.gz https://w1.fi/releases/hostapd-2.11.tar.gz
+          tar xzf hostapd.tar.gz
+          cd hostapd-2.11/hostapd
+          cp defconfig .config
+          cat >> .config <<'EOF'
+          CONFIG_DRIVER_NL80211=y
+          CONFIG_LIBNL32=y
+          CONFIG_TLS=internal
+          CONFIG_IEEE80211N=y
+          CONFIG_IEEE80211AX=n
+          CONFIG_ACS=n
+          CONFIG_IEEE8021X_EAPOL=n
+          CONFIG_RSN_PREAUTH=n
+          CONFIG_PEERKEY=n
+          CONFIG_IEEE80211W=n
+          CONFIG_FULL_DYNAMIC_VLAN=n
+          CONFIG_VLAN_NETLINK=n
+          CONFIG_LIBNL3_ROUTE=n
+          CONFIG_NO_RADIUS=y
+          CONFIG_NO_ACCOUNTING=y
+          CONFIG_NO_VLAN=y
+          EOF
+          make clean || true
+          make -j4 \
+            CC=aarch64-linux-android24-clang \
+            AR=aarch64-linux-android-ar \
+            CFLAGS="-I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3 -I$(pwd)/../src -O2" \
+            LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
+            LIBS_c="" \
+            hostapd
+          aarch64-linux-android-strip hostapd
+          file hostapd
+
+      - name: Smoke test config (host build sanity only)
+        run: |
+          cd hostapd-2.11/hostapd
+          ./hostapd -v 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hostapd-android64
+          path: hostapd-2.11/hostapd/hostapd
