@@ -31,14 +31,23 @@ static void room_udp_to_wire(const uint8_t ip[4], const uint8_t *data, size_t le
     ldn_wire_send_udp(ip, data, len);
 }
 
+static volatile sig_atomic_t g_hostStop;
+
+static void on_host_signal(int signalNumber)
+{
+    (void) signalNumber;
+    g_hostStop = 1;
+}
+
 static int host_standalone(int argc, char **argv)
 {
-    int channel = 6;
+    int channel = 6, visible = 0;
     const char *name = "LDNDROID", *keysPath = "/data/local/tmp/ldn.keys";
-    for (int i = 2; i + 1 < argc; i += 2) {
-        if (!strcmp(argv[i], "--channel")) channel = atoi(argv[i + 1]);
-        else if (!strcmp(argv[i], "--name")) name = argv[i + 1];
-        else if (!strcmp(argv[i], "--keys")) keysPath = argv[i + 1];
+    for (int i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
+        else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
+        else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysPath = argv[++i];
     }
     if (access(keysPath, R_OK) == 0) ldn_room_load_keys_file(keysPath);
     int kek, gen, m00, m12;
@@ -59,16 +68,27 @@ static int host_standalone(int argc, char **argv)
     cfg.app_version = LDN_FRLG_APP_VERSION;
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
     cfg.host_name = name;
+    cfg.visible = visible;
     int error = ldn_room_start(&cfg);
     if (error) {
         fprintf(stderr, "ldndroid host: stanza non avviata (%s)\n", strerror(-error));
         return 1;
     }
     fprintf(stderr,
-            "ldndroid: stanza attiva (ch %d, %s). La rete nascosta con SSID esadecimale e'\n"
-            "all'aria; Ctrl+C per fermare.\n", channel, ldn_room_ip());
-    for (;;) pause();
+            "ldndroid: stanza attiva (ch %d, %s). SSID esadecimale %s. Ctrl+C per fermare\n"
+            "  (ferma anche hostapd: niente processi orfani che occupano wlan0).\n",
+            channel, ldn_room_ip(), visible ? "VISIBILE" : "nascosto");
+    /* without this, Ctrl+C killed the daemon leaving hostapd orphaned on wlan0 with
+     * the old config — the room then "disappeared" for every later run */
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_host_signal;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    while (!g_hostStop) pause();
     ldn_room_stop();
+    fprintf(stderr, "ldndroid: stanza fermata.\n");
     return 0;
 }
 
@@ -141,6 +161,9 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
             "uso: ldndroid probe | ldndroid aptest | ldndroid host [--channel N] [--name X]\n"
-            "            [--keys FILE] | ldndroid serve [--port N]\n");
+            "       [--keys FILE] [--visible]\n"
+            "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
+            "             preferisce la stanza nascosta, che resta il default)\n"
+            "       | ldndroid serve [--port N]\n");
     return 2;
 }

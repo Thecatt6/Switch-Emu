@@ -52,6 +52,8 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
+    int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
+    long lastStatusMs;
     uint8_t adv[1536];
     size_t advLen;
     uint8_t appData[LDN_MAX_APP_DATA];
@@ -221,12 +223,26 @@ static int write_hostapd_config(void)
      * LDN-payload level with the M4 key ladder) and speaks normal UDP. GB-Link
      * fakes a WPA2 IE only to satisfy the ESP-IDF supplicant; a real 4-way would
      * never complete because the Switch's LDN stack does not do EAPOL. */
-    fprintf(conf, "ignore_broadcast_ssid=1\n"); /* hidden, as a Switch's room */
+    /* a Switch's room beacon carries a zeroed SSID; for phone tests --visible helps */
+    fprintf(conf, "ignore_broadcast_ssid=%d\n", room.visible ? 0 : 1);
     fprintf(conf, "beacon_int=100\n");
     fprintf(conf, "ieee80211n=0\n");            /* 802.11b/g, no HT elements */
     fprintf(conf, "wmm_enabled=0\n");
     fclose(conf);
     return 0;
+}
+
+/* A previous run killed with Ctrl+C (or a closed Termux session) can leave its hostapd
+ * holding wlan0 with the old config — the room then "disappears" for later runs.
+ * Only processes whose command line contains our own config path match. */
+static void kill_stale_hostapd(void)
+{
+    if (run_cmd("pkill -f '%s' 2>/dev/null", HOSTAPD_CONF) != 0) {
+        /* no pkill on this toybox: walk /proc */
+        run_cmd("for d in /proc/[0-9]*; do tr '\\0' ' ' < $d/cmdline 2>/dev/null | "
+                "grep -q '%s' && kill ${d#/proc/} 2>/dev/null; done; true", HOSTAPD_CONF);
+    }
+    usleep(400 * 1000);
 }
 
 static int launch_hostapd(void)
@@ -236,6 +252,7 @@ static int launch_hostapd(void)
         emit("LDN_ROOM_ERROR NO_HOSTAPD");
         return -ENOENT;
     }
+    kill_stale_hostapd();
     unlink(HOSTAPD_LOG); /* no stale content: the new run starts from a clean file */
     pid_t pid = fork();
     if (pid == 0) {
@@ -608,6 +625,20 @@ static void send_advertisement(void)
     wifi_send_frame(frame, 24 + room.advLen, 0);
 }
 
+/* any L2 frame from a non-host MAC means a station is on the air: immediate feedback
+ * (a phone shows up as soon as it sends its first DHCP/ARP frame) */
+static void note_station(const uint8_t src[6])
+{
+    int slot = find_station(src);
+    if (slot >= 0) {
+        room.members[slot].assocMs = nowMs();
+        return;
+    }
+    on_associated(src);
+    emit("LDN_ROOM sta seen %02x:%02x:%02x:%02x:%02x:%02x", src[0], src[1], src[2], src[3],
+         src[4], src[5]);
+}
+
 static void *room_loop(void *arg)
 {
     (void) arg;
@@ -621,6 +652,9 @@ static void *room_loop(void *arg)
             if (fds[0].revents & POLLIN) {
                 uint8_t frame[1600];
                 ssize_t got = read(room.pktFd, frame, sizeof(frame));
+                if (got >= 14 && !(frame[6] & 1) && memcmp(frame + 6, room.apMac, 6) &&
+                    (!memcmp(frame, room.apMac, 6) || !memcmp(frame, kBroadcast, 6)))
+                    note_station(frame + 6);
                 if (got >= 16 && frame[12] == 0x88 && frame[13] == 0xb7 &&
                     (!memcmp(frame, room.apMac, 6) || !memcmp(frame, kBroadcast, 6)))
                     handle_auth_frame(frame + 6, frame + 14, (size_t)got - 14);
@@ -661,6 +695,14 @@ static void *room_loop(void *arg)
             lastAdv = now;
             send_advertisement();
         }
+        if (now - room.lastStatusMs >= 15000) {
+            room.lastStatusMs = now;
+            int stations = 0;
+            for (int i = 0; i < room.memberCount; ++i)
+                if (room.members[i].leased || room.members[i].authenticated) ++stations;
+            emit("LDN_ROOM status ch=%d hidden=%d sta=%d/%d", room.channel, !room.visible,
+                 stations, room.memberCount);
+        }
     }
     return NULL;
 }
@@ -686,6 +728,8 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     memset(&room, 0, sizeof(room));
     room.udpFd = room.pktFd = room.dhcpFd = -1;
     room.onEvent = NULL;
+    room.visible = cfg->visible;
+    room.lastStatusMs = 0;
     room.channel = cfg->channel;
     room.appVersion = cfg->app_version ? cfg->app_version : LDN_FRLG_APP_VERSION;
     room.maximum = cfg->maximum ? cfg->maximum : LDN_FRLG_MAX_MEMBERS;
@@ -728,6 +772,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     /* radio: framework off, no monitor residue, our AP up */
     run_cmd("svc wifi disable");
     usleep(400 * 1000);
+    kill_stale_hostapd();
     run_cmd("iw dev p2p0 set type managed 2>/dev/null; ip link set p2p0 down 2>/dev/null");
     run_cmd("ip link set wlan0 down; ip link set wlan0 up");
     int error = write_hostapd_config();
@@ -741,8 +786,8 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     {
         char ssidHex[33];
         hex16(room.ssid, ssidHex);
-        emit("LDN_ROOM ap enabled ssid=%s ch=%d ip=%s (rete APERTA nascosta)", ssidHex,
-             room.channel, room.ip);
+        emit("LDN_ROOM ap enabled ssid=%s ch=%d ip=%s (APERTA, %s)", ssidHex, room.channel,
+             room.ip, room.visible ? "SSID visibile" : "SSID nascosto: aggiungerla a mano");
     }
     run_cmd("ip addr add %s/24 dev wlan0 2>/dev/null", room.ip);
 

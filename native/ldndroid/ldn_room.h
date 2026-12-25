@@ -23,6 +23,7 @@ typedef struct {
     const char *host_name;
     const uint8_t *app_data;
     int app_data_len;
+    int visible;       /* 1: broadcast the SSID (phone tests); 0: hidden, like a Switch */
 } ldn_room_config_t;
 
 /* Starts the room: hostapd, advertisement, auth listener, UDP socket. 0 ok.

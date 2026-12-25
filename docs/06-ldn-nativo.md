@@ -145,3 +145,27 @@ richiede nulla.)
 
 Manda l'output: con quello capiamo chip, modalità supportate e binari disponibili, e si sceglie
 il percorso M2/M3 più adatto (e se serve un binario hostapd custom).
+
+## Fase 2 — hostare la stanza e far entrare un telefono (test senza Switch)
+
+`ldndroid host [--channel N] [--name X] [--keys FILE] [--visible]`
+
+La stanza è un **AP aperto** (open system: è così che una Switch entra in una stanza LDN; il
+livello WPA non esiste, la cifratura è nei payload LDN). La chiave CCMP della stanza serve solo
+al livello LDN (M4), non al Wi-Fi.
+
+Cose utili da sapere se il telefono non la vede o non entra:
+
+- **Ctrl+C ferma anche hostapd.** Fino alla build `0d6c13d` il demone moriva lasciando hostapd
+  orfano su `wlan0` con la vecchia config: da lì in poi la stanza "spariva" (AP fantasma non
+  associabile). Ora all'avvio i processi hostapd con la nostra config vengono terminati
+  (`LDN_ROOM` lo fa da solo) e SIGINT/SIGTERM/SIGHUP chiudono tutto in ordine.
+- **SSID nascosto di default**: va aggiunta a mano sul telefono (nome = i 32 caratteri hex di
+  `ssid=`, sicurezza **Nessuna**). Per i test è più comodo `--visible`: l'SSID appare nello scan.
+- **DHCP minimo integrato**: un telefono vuole un lease prima di restare in rete (una Switch no:
+  il suo IP arriva dall'auth LDN). All'avvio compare `LDN_ROOM dhcp ack ip=169.254.S.2 …`.
+  Se il bind della porta 67 fallisce: `LDN_ROOM_ERROR NO_DHCP` → IP statico `169.254.S.2/24`,
+  gateway `169.254.S.1`, DNS vuoto.
+- **Righe di stato** ogni 15 s: `LDN_ROOM status ch=6 hidden=1 sta=1/1`; all'associazione
+  `LDN_ROOM sta seen <mac>` (basta un frame L2 qualsiasi del dispositivo).
+- Indirizzi: host sempre `169.254.S.1`, i partecipanti da `.2` in su (`S` = ultimo byte dell'SSID).
