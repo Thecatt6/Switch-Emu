@@ -107,6 +107,26 @@ layout (hash SHA-256 a 0x28 e dati in chiaro a 0x48, oppure tag GCM a 0x28 e dat
 come fa l'ESP32). `--scene N` cambia il game mode nella session info, se il gioco filtra per
 scena. La riga `LDN_ROOM started … adv-type=… addr3=…` dice sempre cosa si sta mandando.
 
+## Se nemmeno `--adv`/`--addr3` cambiano qualcosa
+
+Misurato sul campo: con `--addr3 bc` il driver rifiuta l'action frame (`-22` in tutte le
+varianti) — su questo chip addr3 deve restare il BSSID. Con addr3 corretto il driver *accetta*
+ma `--adv-probe` mostra `tx_packets +0`: il sospetto è che il frame venga scartato in silenzio
+(su mac80211 il contatore può però non contare i management iniettati, quindi non è una prova).
+
+Due modi per avere la prova diretta:
+
+1. **`./ldndroid scan`** — mette una seconda interfaccia in monitor (o converte p2p0, come M2b),
+   ascolta i canali 1/6/11 e stampa gli *action frame* con la firma LDN (`7f 00 22 aa 04 00 01 01`)
+   in esadecimale, con `commid`, `scene`, `ssid`, `version` ed `enc` decodificati. Con un'altra
+   console che ospita una stanza vera si ottengono i byte di riferimento; lanciato mentre la
+   nostra stanza trasmette, dice se i nostri frame esistono davvero.
+2. Il gioco di un'altra console non serve per il *join* (ogni gioco filtra per communication id),
+   ma serve a produrre quella stanza di riferimento.
+
+`--ldn-version N` annuncia una versione LDN diversa dalla 4: un firmware molto più nuovo della
+console può rifiutare un advertisement con una versione che non conosce.
+
 ## Cosa si vede adesso sul campo
 
 Con `./ldndroid host` (o `LDN_BRIDGE_START` dall'app) il ponte Pia parte da solo:

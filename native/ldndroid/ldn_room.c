@@ -52,7 +52,7 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
-    int advType, addr3Broadcast;
+    int advType, addr3Broadcast, ldnVersion;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
@@ -152,7 +152,7 @@ static void rebuild_net(void)
     ldn_network_t *n = &room.net;
     memset(n, 0, sizeof(*n));
     n->protocol = 3;
-    n->version = 4;
+    n->version = room.ldnVersion ? room.ldnVersion : 4;
     n->channel = room.channel;
     n->security = 1;
     n->policy = 0;
@@ -820,6 +820,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     room.maximum = cfg->maximum ? cfg->maximum : LDN_FRLG_MAX_MEMBERS;
     room.advType = cfg->adv_type ? cfg->adv_type : 3;
     room.addr3Broadcast = cfg->addr3_broadcast;
+    room.ldnVersion = cfg->ldn_version;
     if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
     snprintf(room.hostName, sizeof(room.hostName), "%s",
              cfg->host_name ? cfg->host_name : "LDNDROID");

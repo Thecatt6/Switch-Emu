@@ -109,7 +109,7 @@ static int host_standalone(int argc, char **argv)
     int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
     int dumpAdv = 0, advProbe = 0;
     uint64_t commId = LDN_FRLG_COMM_ID;
-    int sceneId = LDN_FRLG_SCENE_ID;
+    int sceneId = LDN_FRLG_SCENE_ID, ldnVersion = 0;
     const char *name = "LDNDROID", *keysArg = NULL;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
@@ -134,6 +134,7 @@ static int host_standalone(int argc, char **argv)
                 return 2;
             }
         }
+        else if (!strcmp(argv[i], "--ldn-version") && i + 1 < argc) ldnVersion = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dump-adv")) dumpAdv = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--adv-probe")) advProbe = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
@@ -160,6 +161,7 @@ static int host_standalone(int argc, char **argv)
     cfg.scene_id = (uint16_t) sceneId;
     cfg.adv_type = advType;
     cfg.addr3_broadcast = addr3Broadcast;
+    cfg.ldn_version = ldnVersion;
     cfg.channel = channel;
     cfg.app_version = LDN_FRLG_APP_VERSION;
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
@@ -312,6 +314,19 @@ int main(int argc, char **argv)
         int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
         return failed < 0 ? 2 : failed == 0 ? 0 : 1;
     }
+    if (argc >= 2 && !strcmp(argv[1], "scan")) {
+        /* ground truth: what a real console's advertisement looks like, to compare with ours */
+        unsigned seconds = 3;
+        int channel = 0;
+        for (int i = 2; i < argc; ++i) {
+            if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = (unsigned) atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
+        }
+        int found = wifi_sniff_adv(seconds, channel);
+        printf("ldndroid scan: %d advertisement LDN%s\n", found,
+               found > 0 ? "" : " (nessuno: stanza assente, canale sbagliato o monitor non attivo)");
+        return found < 0 ? 1 : 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "keys")) {
         return keys_report(argc, argv);
     }
@@ -330,17 +345,19 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
-            "       | ldndroid keys [--keys FILE]\n"
+            "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
-            "       [--dump-adv] [--adv-probe]\n"
+            "       [--dump-adv] [--adv-probe] [--ldn-version N]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
             "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
             "  --adv:    tipo di cifratura dichiarato nell'advertisement (gcm = default)\n"
             "  --addr3:  indirizzo 3 del frame (ap = BSSID, bc = broadcast come GB-Link)\n"
             "  --scene:  game mode nell'advertisement (default 22287, Direct Corner FRLG)\n"
+            "  --ldn-version: versione LDN annunciata (default 4): se la console ha un\n"
+            "             firmware molto piu' nuovo puo' scartare un advertisement vecchio\n"
             "  --dump-adv: stampa l'action frame esatto che va in onda (per confrontarlo con\n"
             "             una cattura)\n"
             "  --adv-probe: verifica con i contatori dell'interfaccia se il driver trasmette\n"

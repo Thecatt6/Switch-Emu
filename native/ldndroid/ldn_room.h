@@ -26,6 +26,7 @@ typedef struct {
     int visible;       /* 1: broadcast the SSID (phone tests); 0: hidden, like a Switch */
     int adv_type;      /* advertisement encryption: 3 = AES-GCM (default), 1 = plain */
     int addr3_broadcast; /* 1: addr3 = ff:ff:ff:ff:ff:ff (what GB-Link sends), 0 = BSSID */
+    int ldn_version;   /* LDN protocol version announced (0 = 4, the 20.x value) */
 } ldn_room_config_t;
 
 /* Starts the room: hostapd, advertisement, auth listener, UDP socket. 0 ok.

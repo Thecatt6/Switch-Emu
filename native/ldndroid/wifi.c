@@ -753,6 +753,143 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     return mRooms;
 }
 
+/* ---------------- LDN advertisement sniffing (ground truth from a real console) ---------------- */
+
+static const uint8_t kAdvMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0x01, 0x01};
+static int sAdvSeen, sAdvChannel;
+static uint32_t sAdvCrc;
+
+static void hex_into(char *out, size_t cap, const uint8_t *data, size_t length)
+{
+    static const char digits[] = "0123456789abcdef";
+    size_t used = 0;
+    for (size_t i = 0; i < length && used + 3 < cap; ++i) {
+        out[used++] = digits[data[i] >> 4];
+        out[used++] = digits[data[i] & 15];
+    }
+    out[used] = 0;
+}
+
+static void sniff_frame(const uint8_t *frame, ssize_t length)
+{
+    unsigned radiotap = frame[2] | frame[3] << 8;
+    if (radiotap < 8 || radiotap > (unsigned) length) radiotap = 0;
+    if ((ssize_t) radiotap + 24 > length) return;
+    const uint8_t *dot11 = frame + radiotap;
+    if ((dot11[0] & 0x0c) != 0) return;                 /* not a management frame */
+    if ((dot11[0] & 0xf0) != 0xd0) return;               /* not an action frame */
+    const uint8_t *body = dot11 + 24;
+    ssize_t bodyLength = length - (ssize_t) radiotap - 24;
+    if (bodyLength < 52) return;
+    if (memcmp(body, kAdvMagic, 8)) return;
+
+    ++sAdvSeen;
+    uint32_t crc = 0xffffffffu;
+    for (ssize_t i = 0; i < bodyLength; ++i) {
+        crc ^= body[i];
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xedb88320u & (uint32_t)(-(int32_t)(crc & 1)));
+    }
+    uint32_t fingerprint = ~crc;
+    int repeat = fingerprint == sAdvCrc;
+    sAdvCrc = fingerprint;
+    if (repeat) return;                                  /* the same advertisement, 10x a second */
+
+    char hex[2 * 480 + 1];
+    hex_into(hex, sizeof(hex), body, (size_t) bodyLength < 480 ? (size_t) bodyLength : 480);
+    unsigned long long commId = 0;
+    for (int i = 0; i < 8; ++i) commId = (commId << 8) | body[12 + i];
+    unsigned scene = (unsigned)(body[22] << 8) | body[23];
+    char ssid[33];
+    hex_into(ssid, sizeof(ssid), body + 28, 16);
+    printf("LDN_ADV ch=%d bssid=%02x%02x%02x%02x%02x%02x len=%zd version=%u enc=%u size=%u\n",
+           sAdvChannel, dot11[10], dot11[11], dot11[12], dot11[13], dot11[14], dot11[15],
+           bodyLength, body[44], body[45], (unsigned)(body[46] << 8) | body[47]);
+    printf("  commid=%016llx scene=%u ssid=%s\n", commId, scene, ssid);
+    printf("  body=%s\n", hex);
+    fflush(stdout);
+}
+
+int wifi_sniff_adv(unsigned seconds, int channel)
+{
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    struct MonitorSetup setup;
+    int error = monitor_setup(fd, family, &setup);
+    if (error) {
+        printf("sniff: nessuna via al monitor su questo driver (%s)\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    if ((error = iface_flags(setup.name, IFF_UP, 0))) {
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+    if ((error = monitor_prepare_channels(fd, family, &setup))) {
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+    int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (packet < 0) {
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return -errno;
+    }
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = setup.ifindex;
+    if (bind(packet, (struct sockaddr *) &address, sizeof(address)) < 0) {
+        close(packet);
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return -errno;
+    }
+    struct timeval tv = {0, 200 * 1000};
+    setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    sAdvSeen = 0;
+    sAdvCrc = 0;
+    static uint8_t buffer[8192];
+    if (channel > 0) {
+        printf("sniff: advertisement LDN, canale %d, %u s\n", channel, seconds);
+        if ((error = nl_set_channel(fd, family, setup.ifindex, channel))) {
+            printf("sniff: canale %d rifiutato (%s)\n", channel, strerror(-error));
+        } else {
+            sAdvChannel = channel;
+            time_t started = time(NULL);
+            while (time(NULL) - started < (time_t) seconds) {
+                ssize_t got = read(packet, buffer, sizeof(buffer));
+                if (got > 0) sniff_frame(buffer, got);
+            }
+        }
+    } else {
+        static const int channels[] = {1, 6, 11};
+        printf("sniff: advertisement LDN sui canali 1/6/11, %u s ciascuno\n", seconds);
+        for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) {
+            if ((error = nl_set_channel(fd, family, setup.ifindex, channels[i]))) continue;
+            sAdvChannel = channels[i];
+            time_t slice = time(NULL);
+            while (time(NULL) - slice < (time_t) seconds) {
+                ssize_t got = read(packet, buffer, sizeof(buffer));
+                if (got > 0) sniff_frame(buffer, got);
+            }
+        }
+    }
+    close(packet);
+    monitor_teardown(fd, family, &setup);
+    close(fd);
+    printf("sniff: %d advertisement LDN distinti visti\n", sAdvSeen);
+    return sAdvSeen;
+}
+
 /* ---------------- M3a: AP through the system's vendor hostapd ---------------- */
 
 #include <fcntl.h>
