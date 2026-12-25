@@ -753,6 +753,104 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds)
     return mRooms;
 }
 
+/* ---------------- advertisement TX from the monitor interface ---------------- */
+
+struct MonitorSetup;
+
+static struct {
+    int fd, ifindex, open;
+    char name[16];
+    struct MonitorSetup setup;   /* kept so close can restore or delete the interface */
+} monTx;
+
+int wifi_monitor_tx_active(void) { return monTx.open; }
+
+int wifi_monitor_tx_open(void)
+{
+    if (monTx.open) return 0;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    struct MonitorSetup setup;
+    int error = monitor_setup(fd, family, &setup);
+    if (error) {
+        printf("monitor-tx: nessuna interfaccia monitor utilizzabile (%s)\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    if ((error = iface_flags(setup.name, IFF_UP, 0))) {
+        printf("monitor-tx: ifup fallito (%s)\n", strerror(-error));
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return error;
+    }
+    /* do NOT touch the channel: the AP is already on it, and retuning is refused by this chip */
+    int packet = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (packet < 0) {
+        monitor_teardown(fd, family, &setup);
+        close(fd);
+        return -errno;
+    }
+    int one = 1;
+    setsockopt(packet, SOL_SOCKET, SO_PRIORITY, &one, sizeof(one));
+    monTx.fd = packet;
+    monTx.ifindex = setup.ifindex;
+    monTx.open = 1;
+    monTx.setup = setup;      /* the interface must STAY monitor: no teardown here */
+    snprintf(monTx.name, sizeof(monTx.name), "%s", setup.name);
+    printf("monitor-tx: trasmetto gli advertisement via %s (stesso canale dell'AP)\n",
+           monTx.name);
+    close(fd);
+    return 0;
+}
+
+int wifi_monitor_tx(const uint8_t *frame, size_t length)
+{
+    if (!monTx.open) {
+        int error = wifi_monitor_tx_open();
+        if (error) return error;
+    }
+    if (!frame || length < 24) return -EINVAL;
+    /* radiotap: version 0, no fields, 8-byte header */
+    static uint8_t buffer[8 + 0x600];
+    if (8 + length > sizeof(buffer)) return -EMSGSIZE;
+    memset(buffer, 0, 8);
+    buffer[2] = 8;                                   /* radiotap length */
+    memcpy(buffer + 8, frame, length);
+
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(ETH_P_ALL);
+    address.sll_ifindex = monTx.ifindex;
+    address.sll_halen = 6;
+    memcpy(address.sll_addr, frame + 4, 6);          /* addr1 */
+    ssize_t sent = sendto(monTx.fd, buffer, 8 + length, 0, (struct sockaddr *) &address,
+                          sizeof(address));
+    if (sent < 0) return -errno;
+    return 0;
+}
+
+void wifi_monitor_tx_close(void)
+{
+    if (!monTx.open) return;
+    close(monTx.fd);
+    monTx.fd = 0;
+    monTx.open = 0;
+    /* give the interface back (type restored or the extra one deleted) */
+    int fd = nl_open();
+    if (fd >= 0) {
+        int family = nl_resolve(fd);
+        if (family >= 0) monitor_teardown(fd, family, &monTx.setup);
+        close(fd);
+    }
+    printf("monitor-tx: chiuso\n");
+}
+
 /* ---------------- LDN advertisement sniffing (ground truth from a real console) ---------------- */
 
 static const uint8_t kAdvMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0x01, 0x01};

@@ -52,7 +52,7 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
-    int advType, addr3Broadcast, ldnVersion;
+    int advType, addr3Broadcast, ldnVersion, advTxMonitor;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
@@ -651,7 +651,11 @@ static void send_advertisement(void)
     memcpy(frame + 24, room.adv, room.advLen);
     /* the AP's own channel: drivers want it spelled out for management TX */
     unsigned freq = 2407 + 5 * (unsigned) room.channel;
-    int error = wifi_send_frame(frame, 24 + room.advLen, freq);
+    /* CMD_FRAME on this chip accepts the frame and never puts it on the air (measured with the
+     * sniffer: 0 advertisements while 137 beacons were captured). The monitor interface does
+     * transmit, so it is a selectable path. */
+    int error = room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+                                  : wifi_send_frame(frame, 24 + room.advLen, freq);
     if (error < 0) {
         if (!room.advFail++) /* first failure only: the loop repeats 10x a second */
             emit("LDN_ROOM_ERROR ADV_SEND %d (%s) — il driver rifiuta l'advertisement "
@@ -821,6 +825,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     room.advType = cfg->adv_type ? cfg->adv_type : 3;
     room.addr3Broadcast = cfg->addr3_broadcast;
     room.ldnVersion = cfg->ldn_version;
+    room.advTxMonitor = cfg->adv_tx_monitor;
     if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
     snprintf(room.hostName, sizeof(room.hostName), "%s",
              cfg->host_name ? cfg->host_name : "LDNDROID");
@@ -944,7 +949,8 @@ int ldn_room_adv_probe(int count, unsigned *delta)
         memcpy(frame + 10, room.apMac, 6);
         memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
         memcpy(frame + 24, room.adv, room.advLen);
-        int error = wifi_send_frame(frame, 24 + room.advLen, freq);
+        int error = room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+                                      : wifi_send_frame(frame, 24 + room.advLen, freq);
         if (error < 0) lastError = error;
         else ++accepted;
     }

@@ -116,6 +116,12 @@ ma `--adv-probe` mostra `tx_packets +0`: il sospetto è che il frame venga scart
 
 Due modi per avere la prova diretta:
 
+0. **Misurato**: con `scan --follow` (che non cambia canale e non tocca `wlan0`) la cattura
+   funziona — 137 beacon della nostra AP — e vede **0 advertisement**. Quindi su questo chip
+   `nl80211 CMD_FRAME` accetta il frame e non lo trasmette. Da qui `--adv-tx monitor`: se il
+   chip rifiuta il TX dall'interfaccia AP, si inietta (radiotap + frame) dall'interfaccia
+   monitor, che invece riceve e trasmette sul canale corrente. Verifica: `scan --follow` in un
+   secondo terminale deve vedere i nostri advertisement.
 1. **`./ldndroid scan`** — mette una seconda interfaccia in monitor (o converte p2p0, come M2b),
    ascolta i canali 1/6/11 e stampa gli *action frame* con la firma LDN (`7f 00 22 aa 04 00 01 01`)
    in esadecimale, con `commid`, `scene`, `ssid`, `version` ed `enc` decodificati. Con un'altra

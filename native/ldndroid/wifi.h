@@ -35,6 +35,16 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
  * Returns how many LDN advertisements were seen, or a negative errno. */
 int wifi_sniff_adv(unsigned seconds, int channel);
 
+/* Transmitting the advertisement from a monitor interface instead of CMD_FRAME. Measured on
+ * the field device: CMD_FRAME on the AP interface returns success and nothing reaches the air
+ * (verified with the sniffer), while the monitor interface receives fine. So this path builds
+ * a radiotap header and injects the action frame on that interface.
+ * Returns 0 on success, negative errno otherwise. The interface is set up on first use. */
+int wifi_monitor_tx_open(void);
+int wifi_monitor_tx(const uint8_t *frame, size_t length);
+void wifi_monitor_tx_close(void);
+int wifi_monitor_tx_active(void);
+
 /* M3a: start an AP through the system's vendor hostapd (VERIFIED on scsc_wlbt: real beacons
  * visible from other devices). Config and log live in /data/local/tmp; the Wi-Fi framework
  * is disabled for the test and re-enabled afterwards. 0 = AP-ENABLED seen. */

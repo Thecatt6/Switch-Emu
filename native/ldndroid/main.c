@@ -107,7 +107,7 @@ static int keys_report(int argc, char **argv)
 static int host_standalone(int argc, char **argv)
 {
     int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
-    int dumpAdv = 0, advProbe = 0;
+    int dumpAdv = 0, advProbe = 0, advTxMonitor = 0;
     uint64_t commId = LDN_FRLG_COMM_ID;
     int sceneId = LDN_FRLG_SCENE_ID, ldnVersion = 0;
     const char *name = "LDNDROID", *keysArg = NULL;
@@ -135,6 +135,14 @@ static int host_standalone(int argc, char **argv)
             }
         }
         else if (!strcmp(argv[i], "--ldn-version") && i + 1 < argc) ldnVersion = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--adv-tx") && i + 1 < argc) {
+            const char *path = argv[++i];
+            advTxMonitor = !strcmp(path, "monitor") ? 1 : !strcmp(path, "nl80211") ? 0 : -1;
+            if (advTxMonitor < 0) {
+                fprintf(stderr, "ldndroid host: --adv-tx vuole 'nl80211' o 'monitor'\n");
+                return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--dump-adv")) dumpAdv = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--adv-probe")) advProbe = 1; /* flag, no value */
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
@@ -162,6 +170,7 @@ static int host_standalone(int argc, char **argv)
     cfg.adv_type = advType;
     cfg.addr3_broadcast = addr3Broadcast;
     cfg.ldn_version = ldnVersion;
+    cfg.adv_tx_monitor = advTxMonitor;
     cfg.channel = channel;
     cfg.app_version = LDN_FRLG_APP_VERSION;
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
@@ -392,13 +401,15 @@ int main(int argc, char **argv)
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
-            "       [--dump-adv] [--adv-probe] [--ldn-version N]\n"
+            "       [--dump-adv] [--adv-probe] [--ldn-version N] [--adv-tx monitor]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
             "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
             "  --adv:    tipo di cifratura dichiarato nell'advertisement (gcm = default)\n"
             "  --addr3:  indirizzo 3 del frame (ap = BSSID, bc = broadcast come GB-Link)\n"
             "  --scene:  game mode nell'advertisement (default 22287, Direct Corner FRLG)\n"
+            "  --adv-tx: nl80211 (default) o monitor: su alcuni chip CMD_FRAME viene accettato\n"
+            "             e mai trasmesso, mentre l'interfaccia monitor trasmette davvero\n"
             "  --ldn-version: versione LDN annunciata (default 4): se la console ha un\n"
             "             firmware molto piu' nuovo puo' scartare un advertisement vecchio\n"
             "  --dump-adv: stampa l'action frame esatto che va in onda (per confrontarlo con\n"
