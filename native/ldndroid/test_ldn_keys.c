@@ -155,6 +155,46 @@ int ldn_test_keys(void)
         }
     }
 
+    /* same room, advertisement declared plain: the layout moves (hash at 0x28, data at 0x48)
+     * and the size grows by 16. Titles that never enabled AES-GCM only accept this one. */
+    int plainLen = ldn_advert_encode_ex(&net, (uint8_t[4]){1, 2, 3, 4}, 1, adv, sizeof(adv), work,
+                                        sizeof(work));
+    if (plainLen != len + 16) {
+        ++fails;
+        printf("FAIL advert-plain-length (%d vs %d)\n", plainLen, len + 16);
+    } else {
+        printf("ok advert-plain-length (%d bytes)\n", plainLen);
+    }
+    if (adv[45] != 1 || memcmp(adv, "\x7f\x00\x22\xaa\x04\x00\x01\x01", 8)) {
+        ++fails;
+        printf("FAIL advert-plain-header\n");
+    } else {
+        printf("ok advert-plain-header (encryption type 1)\n");
+    }
+    /* the clear-text data starts right after the 32-byte hash */
+    if (memcmp(adv + 84, net.random, 16) || memcmp(adv + 84, net.random, 8)) {
+        ++fails;
+        printf("FAIL advert-plain-data\n");
+    } else {
+        printf("ok advert-plain-data (server random in chiaro a 0x48)\n");
+    }
+    /* hash is the SHA-256 of the payload with the hash field zeroed */
+    {
+        uint8_t copy[1536];
+        uint8_t digest[32];
+        memcpy(copy, adv, (size_t) plainLen);
+        memcpy(digest, adv + 52, 32);
+        memset(copy + 52, 0, 32);
+        uint8_t expected[32];
+        ldn_sha256(copy, (size_t) plainLen, expected);
+        if (memcmp(digest, expected, 32)) {
+            ++fails;
+            printf("FAIL advert-plain-hash\n");
+        } else {
+            printf("ok advert-plain-hash (SHA-256 sul payload con hash azzerato)\n");
+        }
+    }
+
     return fails;
 }
 

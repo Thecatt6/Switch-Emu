@@ -99,6 +99,16 @@ static const uint8_t kAdvHeaderMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0
 int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t *out, size_t cap,
                       uint8_t *work, size_t work_cap)
 {
+    return ldn_advert_encode_ex(net, nonce4, 3, out, cap, work, work_cap);
+}
+
+/* `encType` 3 = AES-GCM (tag at 0x28, data at 0x38) as GB-Link sends it; 1 = plain (SHA-256 at
+ * 0x28, data at 0x48), the layout a title that never enabled AES-GCM expects. The console is
+ * told which one it is by the byte at 0x21 (payload-relative), so this is a switch, not a
+ * guess we have to bake in. */
+int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int encType,
+                         uint8_t *out, size_t cap, uint8_t *work, size_t work_cap)
+{
     if (net->protocol != 3) return -1;
     int count = net->member_count;
     if (count < 1 || count > LDN_MAX_MEMBERS) return -1;
@@ -106,7 +116,9 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
 
     int app_at = 40 + 48 * count;
     int length = app_at + 2 + net->app_data_len;
-    if ((size_t)length > work_cap || (size_t)(68 + length) > cap) return -1;
+    int header = encType == 3 ? 68 : 84;          /* GCM: 16-byte tag; plain: 32-byte hash */
+    if (encType != 3 && encType != 1) return -1;
+    if ((size_t)length > work_cap || (size_t)(header + length) > cap) return -1;
     uint8_t *plain = work;
     memset(plain, 0, (size_t)length);
     memcpy(plain, net->random, 16);
@@ -135,9 +147,17 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
     memset(out + 8, 0, 4);
     memcpy(out + 12, net->id, 32);
     out[44] = (uint8_t)net->version;
-    out[45] = 3;
+    out[45] = (uint8_t)encType;
     wb16(out + 46, (uint16_t)length);
     memcpy(out + 48, nonce4, 4);
+
+    if (encType == 1) {
+        /* plain: data in the clear at 0x48, SHA-256 of the whole payload (hash zeroed). */
+        memcpy(out + 84, plain, (size_t)length);
+        memset(out + 52, 0, 32);
+        ldn_sha256(out, (size_t)(84 + length), out + 52);
+        return 84 + length;
+    }
 
     uint8_t key[16], nonce[12] = {0};
     if (!ldn_keys_derive(net->protocol, net->id, 32, 1, key)) return -1;

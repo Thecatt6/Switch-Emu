@@ -52,6 +52,7 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
+    int advType, addr3Broadcast;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
@@ -195,7 +196,8 @@ static void reencode(void)
     nonce4[2] = (uint8_t)(room.advNonce >> 8);
     nonce4[3] = (uint8_t)room.advNonce;
     static uint8_t work[1536];
-    int n = ldn_advert_encode(&room.net, nonce4, room.adv, sizeof(room.adv), work, sizeof(work));
+    int n = ldn_advert_encode_ex(&room.net, nonce4, room.advType, room.adv, sizeof(room.adv), work,
+                                 sizeof(work));
     room.advLen = n > 0 ? (size_t)n : 0;
     /* switchbrew 23.5.0: ldn's SendActionFrame accepts 0x1..0x500 bytes; the driver adds
      * our 24-byte 802.11 header, so the room must stay under that or it is dropped */
@@ -643,7 +645,9 @@ static void send_advertisement(void)
     frame[2] = frame[3] = 0;
     memcpy(frame + 4, kBroadcast, 6);
     memcpy(frame + 10, room.apMac, 6);
-    memcpy(frame + 16, room.apMac, 6); /* addr3 = BSSID of the room */
+    /* addr3: the room's BSSID (correct 802.11) or broadcast (what GB-Link's ESP32 sends).
+     * Kept selectable because "the console ignores it" is invisible from our side. */
+    memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
     memcpy(frame + 24, room.adv, room.advLen);
     /* the AP's own channel: drivers want it spelled out for management TX */
     unsigned freq = 2407 + 5 * (unsigned) room.channel;
@@ -814,6 +818,8 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     room.channel = cfg->channel;
     room.appVersion = cfg->app_version ? cfg->app_version : LDN_FRLG_APP_VERSION;
     room.maximum = cfg->maximum ? cfg->maximum : LDN_FRLG_MAX_MEMBERS;
+    room.advType = cfg->adv_type ? cfg->adv_type : 3;
+    room.addr3Broadcast = cfg->addr3_broadcast;
     if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
     snprintf(room.hostName, sizeof(room.hostName), "%s",
              cfg->host_name ? cfg->host_name : "LDNDROID");

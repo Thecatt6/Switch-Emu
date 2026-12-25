@@ -106,7 +106,9 @@ static int keys_report(int argc, char **argv)
 
 static int host_standalone(int argc, char **argv)
 {
-    int channel = 6, visible = 0, pia = 1;
+    int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
+    uint64_t commId = LDN_FRLG_COMM_ID;
+    int sceneId = LDN_FRLG_SCENE_ID;
     const char *name = "LDNDROID", *keysArg = NULL;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i], "--visible")) visible = 1; /* flag, no value */
@@ -114,6 +116,25 @@ static int host_standalone(int argc, char **argv)
         else if (!strcmp(argv[i], "--channel") && i + 1 < argc) channel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
         else if (!strcmp(argv[i], "--keys") && i + 1 < argc) keysArg = argv[++i];
+        else if (!strcmp(argv[i], "--adv") && i + 1 < argc) {
+            /* which encryption type the advertisement declares: gcm (default) or plain */
+            const char *type = argv[++i];
+            advType = !strcmp(type, "plain") ? 1 : !strcmp(type, "gcm") ? 3 : 0;
+            if (!advType) {
+                fprintf(stderr, "ldndroid host: --adv vuole 'gcm' o 'plain'\n");
+                return 2;
+            }
+        }
+        else if (!strcmp(argv[i], "--addr3") && i + 1 < argc) {
+            const char *mode = argv[++i];
+            addr3Broadcast = !strcmp(mode, "bc") ? 1 : !strcmp(mode, "ap") ? 0 : -1;
+            if (addr3Broadcast < 0) {
+                fprintf(stderr, "ldndroid host: --addr3 vuole 'ap' (BSSID) o 'bc' (broadcast)\n");
+                return 2;
+            }
+        }
+        else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--commid") && i + 1 < argc) commId = strtoull(argv[++i], NULL, 16);
     }
     int keysLoaded = 0;
     const char *keysPath = find_keys(keysArg, &keysLoaded);
@@ -132,8 +153,10 @@ static int host_standalone(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     ldn_room_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.communication_id = LDN_FRLG_COMM_ID;
-    cfg.scene_id = LDN_FRLG_SCENE_ID;
+    cfg.communication_id = commId;
+    cfg.scene_id = (uint16_t) sceneId;
+    cfg.adv_type = advType;
+    cfg.addr3_broadcast = addr3Broadcast;
     cfg.channel = channel;
     cfg.app_version = LDN_FRLG_APP_VERSION;
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
@@ -275,9 +298,13 @@ int main(int argc, char **argv)
             "       | ldndroid keys [--keys FILE]\n"
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
+            "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
             "  --visible: SSID in chiaro (comodo per i test col telefono; la Switch\n"
             "             preferisce la stanza nascosta, che resta il default)\n"
             "  --no-pia: ponte Pia spento, datagrammi grezzi come prima (per confronto)\n"
+            "  --adv:    tipo di cifratura dichiarato nell'advertisement (gcm = default)\n"
+            "  --addr3:  indirizzo 3 del frame (ap = BSSID, bc = broadcast come GB-Link)\n"
+            "  --scene:  game mode nell'advertisement (default 22287, Direct Corner FRLG)\n"
             "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"
             "             pia-modules, all)\n"
             "       | ldndroid serve [--port N]\n");

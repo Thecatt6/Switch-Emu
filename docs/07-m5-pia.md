@@ -87,6 +87,26 @@ Esce `0` se il modulo passa, `1` se qualche controllo fallisce, `2` con un nome 
    primo scambio.
 4. `trade_shim` + `pia_bridge` (3098 righe): l'ultimo miglio, da tarare **solo** col test reale.
 
+## Se il gioco non vede la stanza
+
+Sintomo tipico: la rete compare nelle impostazioni Wi-Fi della console ma il gioco non la elenca.
+Il beacon (hostapd) arriva, quindi il problema è nell'**action frame** dell'advertisement, che è
+l'unica cosa che il gioco guarda. Non è visibile dal nostro lato (con `dont_wait_ack` il driver
+non riporta se il frame è partito), quindi si prova per combinazioni:
+
+```sh
+./ldndroid host --adv gcm   --addr3 ap     # default
+./ldndroid host --adv gcm   --addr3 bc     # indirizzamento del firmware GB-Link
+./ldndroid host --adv plain --addr3 bc     # titolo che non ha mai abilitato AES-GCM
+./ldndroid host --adv plain --addr3 ap
+```
+
+Cosa cambia: `--adv` sceglie il byte 0x21 del payload (1 = plain, 3 = AES-GCM) e con esso il
+layout (hash SHA-256 a 0x28 e dati in chiaro a 0x48, oppure tag GCM a 0x28 e dati cifrati a
+0x38); `--addr3` sceglie l'indirizzo 3 del frame (BSSID corretto per 802.11, oppure broadcast
+come fa l'ESP32). `--scene N` cambia il game mode nella session info, se il gioco filtra per
+scena. La riga `LDN_ROOM started … adv-type=… addr3=…` dice sempre cosa si sta mandando.
+
 ## Cosa si vede adesso sul campo
 
 Con `./ldndroid host` (o `LDN_BRIDGE_START` dall'app) il ponte Pia parte da solo:

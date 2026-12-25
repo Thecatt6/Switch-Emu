@@ -41,6 +41,10 @@ int ldn_keys_network(const ldn_network_t *net, uint8_t out[16]);
 /* Advertisement encoding (protocol 3, version 4) — the action-frame body. */
 int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t *out, size_t cap,
                       uint8_t *work, size_t work_cap);
+/* Same, choosing the encryption type advertised in the header: 3 = AES-GCM (default, what
+ * GB-Link sends), 1 = plain. A title that never enabled AES-GCM may only accept 1. */
+int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int encType,
+                         uint8_t *out, size_t cap, uint8_t *work, size_t work_cap);
 
 /* Host authentication (protocol 3): parse a join request, build the response. */
 typedef struct {
