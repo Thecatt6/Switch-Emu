@@ -127,11 +127,20 @@ jobs:
           #endif
           #endif
           EOF
+          # ancoraggio TLS: una variabile __thread di 64B allineata a 64 forza lld
+          # a produrre PT_TLS con p_align=64 e vaddr 64-aligned (skew=0) — l'unico
+          # layout che bionic arm64 accetta (check: libc/bionic/bionic_elf_tls.cpp).
+          # Compilata SENZA -femulated-tls: serve una .tdata reale.
+          cat > ../../dummy-tls.c <<'EOF'
+          __thread unsigned long long __ldndroid_tls_anchor
+              __attribute__((aligned(64), used)) = 0x4C444EULL;
+          EOF
+          aarch64-linux-android24-clang -O2 -c ../../dummy-tls.c -o ../../dummy-tls.o
           make clean || true
           make -j4 \
             CC=aarch64-linux-android24-clang \
             AR=aarch64-linux-android-ar \
-            LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -lm -static" \
+            LIBS="$(pwd)/../../dummy-tls.o -L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -lm -static" \
             LIBS_c="" \
             hostapd > ../../hostapd-make.log 2>&1 || { tail -60 ../../hostapd-make.log; exit 1; }
           # bionic: PT_TLS p_align >= 64 (con emulated TLS il segmento non esiste)
@@ -156,6 +165,27 @@ jobs:
             echo "(fine lista oggetti)"
             echo "--- PT_TLS del binario ---"
             llvm-readelf -l hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -B1 -A2 "TLS" || echo "(nessun PT_TLS)"
+            echo "--- verifica invariante bionic (align>=64 e vaddr%64==0) ---"
+            python3 - <<'PYEOF'
+            import struct
+            d = open("hostapd-2.11/hostapd/hostapd","rb").read()
+            phoff = struct.unpack_from("<Q", d, 32)[0]
+            phentsize = struct.unpack_from("<H", d, 54)[0]
+            phnum = struct.unpack_from("<H", d, 56)[0]
+            found = False
+            for i in range(phnum):
+                off = phoff + i * phentsize
+                p_type = struct.unpack_from("<I", d, off)[0]
+                if p_type == 7:
+                    found = True
+                    vaddr = struct.unpack_from("<Q", d, off + 16)[0]
+                    memsz = struct.unpack_from("<Q", d, off + 40)[0]
+                    align = struct.unpack_from("<Q", d, off + 48)[0]
+                    ok = align >= 64 and (vaddr % 64) == 0
+                    print(f"PT_TLS: align={align} vaddr%64={vaddr%64} memsz={memsz} -> {'PASS' if ok else 'FAIL'}")
+            if not found:
+                print("nessun PT_TLS (anchor assente?)")
+            PYEOF
             echo "--- simboli emutls nel binario ---"
             llvm-nm hostapd-2.11/hostapd/hostapd 2>/dev/null | grep -c emutls || true
           } > tls-diag.md
