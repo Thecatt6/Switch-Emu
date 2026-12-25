@@ -38,6 +38,9 @@ int wifi_ap_test(unsigned seconds);
  * Used for the room's advertisement action frames. freq 0 = current channel.
  * 0 = sent. */
 int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq);
+/* Which attribute set the driver accepted for CMD_FRAME (-1 until one works). */
+int wifi_send_frame_path(void);
+const char *wifi_send_frame_path_name(void);
 
 /* Number of networks seen in the last scan (diagnostic). */
 int wifi_last_scan_networks(void);

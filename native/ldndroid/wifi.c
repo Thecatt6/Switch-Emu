@@ -139,6 +139,14 @@ static void put_attr_u32(uint8_t *out, size_t *offset, int type, uint32_t value)
     *offset += NLA_ALIGN(header.nla_len);
 }
 
+/* NLA_FLAG: header only, no payload (a 4-byte payload is rejected by nla_validate). */
+static void put_attr_flag(uint8_t *out, size_t *offset, int type)
+{
+    struct nlattr header = {(unsigned short) NLA_HDRLEN, (unsigned short) type};
+    memcpy(out + *offset, &header, sizeof(header));
+    *offset += NLA_ALIGN(header.nla_len);
+}
+
 static void put_attr_buf(uint8_t *out, size_t *offset, int type, const void *data, size_t len)
 {
     struct nlattr header = {(unsigned short) (NLA_HDRLEN + len), (unsigned short) type};
@@ -147,9 +155,64 @@ static void put_attr_buf(uint8_t *out, size_t *offset, int type, const void *dat
     *offset += NLA_ALIGN(header.nla_len);
 }
 
-/* CMD_FRAME: transmit a raw management frame (advertisement action frames). The AP
- * interface transmits it on its current channel; CMD_FRAME is the same path hostapd
- * uses for off-channel replies (driver-advertised "driver-based off-channel TX"). */
+/* CMD_FRAME: transmit a raw management frame (the room's advertisement).
+ *
+ * mac80211's ieee80211_mgmt_tx_need_offchan() refuses an action frame on an AP
+ * interface unless it carries PUBLIC/SELF_PROTECTED/SPECTRUM_MGMT — ours is
+ * VENDOR_SPECIFIC (127) — and, when the BSS is not active yet, it returns -EINVAL
+ * unless a channel is given. Fullmac drivers (this phone's scsc_wlbt) have their own
+ * requirements on top. So: try a small ladder of attribute sets and remember the one
+ * the driver accepted, instead of failing the same way for the room's whole life. */
+/* How to get a broadcast vendor-specific action frame out of this driver's AP interface:
+ * attribute sets tried in order, best guess first. FRAME_NO_STA only exists on very new
+ * kernels (368); if the kernel does not know it, that variant is rejected with -EINVAL and
+ * the next one is tried. */
+typedef struct {
+    unsigned freq : 1;
+    unsigned noAck : 1;
+    unsigned offchan : 1;
+    unsigned noSta : 1;
+    const char *name;
+} frame_variant;
+
+#define NL80211_ATTR_FRAME_NO_STA_VALUE 368
+
+static const frame_variant kVariants[] = {
+    {1, 1, 0, 0, "freq+dontwaitack"},
+    {1, 1, 1, 0, "freq+dontwaitack+offchan"},
+    {1, 0, 1, 0, "freq+offchan"},
+    {1, 0, 0, 0, "freq"},
+    {0, 1, 0, 0, "dontwaitack"},
+    {1, 1, 0, 1, "freq+dontwaitack+nosta"},
+    {0, 1, 0, 1, "dontwaitack+nosta"},
+    {0, 0, 0, 0, "plain"},
+};
+#define VARIANT_COUNT ((int) (sizeof(kVariants) / sizeof(kVariants[0])))
+
+static int chosenVariant = -1;
+static int reportedVariant = -1;
+
+int wifi_send_frame_path(void) { return chosenVariant; }
+
+const char *wifi_send_frame_path_name(void)
+{
+    return chosenVariant >= 0 ? kVariants[chosenVariant].name : "unresolved";
+}
+
+static int send_frame_variant(int fd, int family, int ifindex, const uint8_t *frame, size_t len,
+                              unsigned freq, const frame_variant *variant)
+{
+    uint8_t attrs[1400];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (variant->freq && freq) put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, freq);
+    if (variant->noAck) put_attr_flag(attrs, &offset, NL80211_ATTR_DONT_WAIT_FOR_ACK);
+    if (variant->offchan) put_attr_flag(attrs, &offset, NL80211_ATTR_OFFCHANNEL_TX_OK);
+    if (variant->noSta) put_attr_flag(attrs, &offset, NL80211_ATTR_FRAME_NO_STA_VALUE);
+    put_attr_buf(attrs, &offset, NL80211_ATTR_FRAME, frame, len);
+    return nl_command(fd, family, NL80211_CMD_FRAME, attrs, offset);
+}
+
 int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)
 {
     if (len > 1200) return -EINVAL;
@@ -165,12 +228,31 @@ int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)
         close(fd);
         return -ENODEV;
     }
-    uint8_t attrs[1400];
-    size_t offset = 0;
-    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
-    if (freq) put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, freq);
-    put_attr_buf(attrs, &offset, NL80211_ATTR_FRAME, frame, len);
-    int error = nl_command(fd, family, NL80211_CMD_FRAME, attrs, offset);
+    int error = -EINVAL;
+    if (chosenVariant >= 0) {
+        error = send_frame_variant(fd, family, ifindex, frame, len, freq,
+                                   &kVariants[chosenVariant]);
+        if (!error) {
+            close(fd);
+            return 0;
+        }
+    }
+    for (int i = 0; i < VARIANT_COUNT; ++i) {
+        if (i == chosenVariant) continue;
+        error = send_frame_variant(fd, family, ifindex, frame, len, freq, &kVariants[i]);
+        if (!error) {
+            chosenVariant = i;
+            close(fd);
+            return 0;
+        }
+        if (reportedVariant < 0) {
+            /* one line per variant, once: the operator sees exactly what the driver said */
+            printf("LDN_FRAME variant %s -> %d (%s)\n", kVariants[i].name, error,
+                   strerror(-error));
+            fflush(stdout);
+        }
+    }
+    reportedVariant = 0; /* everything reported once: stop repeating */
     close(fd);
     return error;
 }

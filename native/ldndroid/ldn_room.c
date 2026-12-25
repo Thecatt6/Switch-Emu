@@ -641,14 +641,19 @@ static void send_advertisement(void)
     frame[2] = frame[3] = 0;
     memcpy(frame + 4, kBroadcast, 6);
     memcpy(frame + 10, room.apMac, 6);
-    memcpy(frame + 16, kBroadcast, 6);
+    memcpy(frame + 16, room.apMac, 6); /* addr3 = BSSID of the room */
     memcpy(frame + 24, room.adv, room.advLen);
-    int error = wifi_send_frame(frame, 24 + room.advLen, 0);
+    /* the AP's own channel: drivers want it spelled out for management TX */
+    unsigned freq = 2407 + 5 * (unsigned) room.channel;
+    int error = wifi_send_frame(frame, 24 + room.advLen, freq);
     if (error < 0) {
         if (!room.advFail++) /* first failure only: the loop repeats 10x a second */
-            emit("LDN_ROOM_ERROR ADV_SEND %d (%s) — il driver rifiuta l'advertisement",
+            emit("LDN_ROOM_ERROR ADV_SEND %d (%s) — il driver rifiuta l'advertisement "
+                 "(le varianti provate sono stampate come LDN_FRAME variant …)",
                  error, strerror(error < 0 ? -error : error));
     } else {
+        if (!room.advOk) /* first frame on the air: which attribute set worked */
+            emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
         ++room.advOk;
     }
 }
