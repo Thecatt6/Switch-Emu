@@ -195,6 +195,40 @@ int ldn_test_keys(void)
         }
     }
 
+    /* the decoder must read back what the encoder produced: that is what will be pointed at a
+     * real console's advertisement */
+    {
+        /* adv currently holds the plain advertisement: decoding it exercises the hash path */
+        static char report[4096];
+        int plainOk = ldn_advert_decode_report(adv, (size_t) plainLen, report, sizeof(report));
+        if (!plainOk || !strstr(report, "hash: valido")) {
+            ++fails;
+            printf("FAIL advert-decode-plain\n%s\n", report);
+        } else {
+            printf("ok advert-decode-plain (hash verificato, campi letti)\n");
+        }
+        uint8_t gcm[1536];
+        int gcmLen = ldn_advert_encode(&net, (uint8_t[4]){1, 2, 3, 4}, gcm, sizeof(gcm), work,
+                                       sizeof(work));
+        int ok = gcmLen > 0 ? ldn_advert_decode_report(gcm, (size_t) gcmLen, report,
+                                                       sizeof(report)) : 0;
+        if (!ok) {
+            ++fails;
+            printf("FAIL advert-decode\n");
+        } else {
+            int good = strstr(report, "commid=0123456789abcdef") && strstr(report, "scene=4660") &&
+                       strstr(report, "app data: 8 B") &&
+                       strstr(report, "4150504441544121") /* APPDATA! */ &&
+                       strstr(report, "gcm: decifrato") && strstr(report, "name=\"TestHost\"");
+            if (!good) {
+                ++fails;
+                printf("FAIL advert-decode-fields\n%s\n", report);
+            } else {
+                printf("ok advert-decode (commid, scena, membro, app data, GCM)\n");
+            }
+        }
+    }
+
     return fails;
 }
 

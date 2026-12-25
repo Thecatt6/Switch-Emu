@@ -168,6 +168,106 @@ int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int 
     return ok == 1 ? 68 + length : -1;
 }
 
+/* ---------------- advertisement decoding (what a real console sends) ---------------- */
+
+static const char kHexDigits[] = "0123456789abcdef";
+
+static size_t append_hex(char *out, size_t cap, size_t used, const uint8_t *data, size_t length)
+{
+    for (size_t i = 0; i < length && used + 3 < cap; ++i) {
+        out[used++] = kHexDigits[data[i] >> 4];
+        out[used++] = kHexDigits[data[i] & 15];
+    }
+    out[used] = 0;
+    return used;
+}
+
+int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t cap)
+{
+    if (!body || !out || len < 68 || memcmp(body, kAdvHeaderMagic, 8)) return 0;
+    unsigned version = body[44], enc = body[45];
+    unsigned size = (unsigned)(body[46] << 8) | body[47];
+    unsigned long long commId = 0;
+    for (int i = 0; i < 8; ++i) commId = (commId << 8) | body[12 + i];
+    unsigned scene = (unsigned)(body[22] << 8) | body[23];
+    size_t used = 0;
+    used += (size_t) snprintf(out + used, cap - used,
+                              "session: commid=%016llx scene=%u version=%u enc=%u size=%u\n",
+                              commId, scene, version, enc, size);
+    used = append_hex(out, cap, used, body + 28, 16);
+    used += (size_t) snprintf(out + used, cap - used, "<- ssid (16 B)\n");
+
+    const uint8_t *data = NULL;
+    uint8_t *plain = NULL;
+    if (enc == 1) {
+        if (len < 84 + size) return 0;
+        uint8_t copy[2048], digest[32];
+        if (len > sizeof(copy)) return 0;
+        memcpy(copy, body, len);
+        memcpy(digest, body + 52, 32);
+        memset(copy + 52, 0, 32);
+        uint8_t expected[32];
+        ldn_sha256(copy, len, expected);
+        used += (size_t) snprintf(out + used, cap - used, "hash: %s\n",
+                                  memcmp(digest, expected, 32) ? "NON VALIDO" : "valido");
+        data = body + 84;
+    } else if (enc == 3) {
+        if (len < 68 + size) return 0;
+        uint8_t key[16], nonce[12] = {0};
+        static uint8_t buffer[2048];
+        if (size > sizeof(buffer) - 16) return 0;
+        if (!ldn_keys_derive(3, body + 12, 32, 1, key)) return 0;
+        memcpy(nonce, body + 48, 4);
+        int ok = ldn_aes128_gcm(key, 16, nonce, 12, body + 12, 40, body + 68, size, buffer,
+                                (uint8_t *) body + 52, 16, 0);
+        memset(key, 0, sizeof(key));
+        used += (size_t) snprintf(out + used, cap - used, "gcm: %s\n",
+                                  ok == 1 ? "decifrato" : "tag non valido (chiavi sbagliate?)");
+        if (ok != 1) return 1;
+        plain = buffer;
+        data = buffer;
+    } else {
+        used += (size_t) snprintf(out + used, cap - used, "enc %u non gestito\n", enc);
+        return 1;
+    }
+
+    if (size < 40) return 1;
+    unsigned count = data[39];
+    unsigned appVersion = (unsigned)(data[26] << 8) | data[27];
+    unsigned channelWord = (unsigned)(data[36] << 8) | data[37];
+    used += (size_t) snprintf(out + used, cap - used,
+                              "room: security=%u policy=%u app_version=%u band=%u channel=%u "
+                              "max=%u count=%u\n",
+                              data[24], data[25], appVersion, channelWord >> 10,
+                              channelWord & 0x3ff, data[38], count);
+    for (unsigned i = 0; i < count && i < 8; ++i) {
+        const uint8_t *m = data + 40 + 48 * i;
+        char name[33];
+        size_t n = 0;
+        for (; n < 32 && m[12 + n]; ++n) name[n] = (char) m[12 + n];
+        name[n] = 0;
+        used += (size_t) snprintf(out + used, cap - used,
+                                  "member %u: ip=%u.%u.%u.%u mac=%02x%02x%02x%02x%02x%02x "
+                                  "index=%u platform=%u name=\"%s\"\n",
+                                  i, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
+                                  m[10], m[11], name);
+    }
+    unsigned appAt = 40 + 48 * count;
+    if (appAt + 2 <= size) {
+        unsigned appLength = (unsigned)(data[appAt] << 8) | data[appAt + 1];
+        if (appAt + 2 + appLength <= size) {
+            used += (size_t) snprintf(out + used, cap - used, "app data: %u B\n  ", appLength);
+            used = append_hex(out, cap, used, data + appAt + 2, appLength);
+            used += (size_t) snprintf(out + used, cap - used, "\n");
+        } else {
+            used += (size_t) snprintf(out + used, cap - used,
+                                      "app data: %u B ma il payload ne ha %u\n", appLength,
+                                      size - appAt - 2);
+        }
+    }
+    return 1;
+}
+
 /* ---------------- host authentication ---------------- */
 
 static const uint8_t kAuthMagic[6] = {0x00, 0x22, 0xaa, 0x01, 0x02, 0x00};

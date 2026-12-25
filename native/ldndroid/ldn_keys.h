@@ -46,6 +46,12 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
 int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int encType,
                          uint8_t *out, size_t cap, uint8_t *work, size_t work_cap);
 
+/* Decodes an advertisement body captured from a console (the action-frame body, starting at the
+ * vendor category byte) into a human-readable report: session info, and with the real keys the
+ * participant list and the application data. This is how our own advertisement gets compared
+ * with a real one. Returns 1 on success, 0 when the body is not an LDN advertisement. */
+int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t cap);
+
 /* Host authentication (protocol 3): parse a join request, build the response. */
 typedef struct {
     char name[33];

@@ -314,6 +314,45 @@ int main(int argc, char **argv)
         int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
         return failed < 0 ? 2 : failed == 0 ? 0 : 1;
     }
+    if (argc >= 2 && !strcmp(argv[1], "decode")) {
+        /* decode what `scan` printed: needs the room keys to read an AES-GCM advertisement */
+        static char input[8192];
+        size_t got = 0;
+        if (argc > 2) {
+            size_t n = strlen(argv[2]);
+            if (n >= sizeof(input)) n = sizeof(input) - 1;
+            memcpy(input, argv[2], n);
+            got = n;
+        } else {
+            got = fread(input, 1, sizeof(input) - 1, stdin);
+        }
+        input[got] = 0;
+        static uint8_t body[4096];
+        size_t length = 0;
+        for (size_t i = 0; i + 1 < got && length < sizeof(body);) {
+            if (input[i] == ' ' || input[i] == '\n' || input[i] == '\r') { ++i; continue; }
+            char pair[3] = {input[i], input[i + 1], 0};
+            char *end = NULL;
+            long value = strtol(pair, &end, 16);
+            if (!end || *end) break;
+            body[length++] = (uint8_t) value;
+            i += 2;
+        }
+        if (length < 68) {
+            fprintf(stderr, "ldndroid decode: servono almeno 68 byte di advertisement (hex)\n");
+            return 2;
+        }
+        int loaded = 0;
+        const char *keysPath = find_keys(NULL, &loaded);
+        if (!loaded) fprintf(stderr, "ldndroid decode: chiavi non caricate (%s)\n", keysPath);
+        static char report[8192];
+        if (!ldn_advert_decode_report(body, length, report, sizeof(report))) {
+            fprintf(stderr, "ldndroid decode: non e' un advertisement LDN (firma assente)\n");
+            return 1;
+        }
+        printf("%s", report);
+        return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "scan")) {
         /* ground truth: what a real console's advertisement looks like, to compare with ours */
         unsigned seconds = 3;
@@ -346,6 +385,7 @@ int main(int argc, char **argv)
     fprintf(stderr,
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
             "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
+            "       | ldndroid decode <hex dell'advertisement>\n"
             "       | ldndroid host [--channel N] [--name X]\n"
             "       [--keys FILE] [--visible] [--no-pia]\n"
             "       [--adv gcm|plain] [--addr3 ap|bc] [--scene N]\n"
