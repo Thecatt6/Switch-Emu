@@ -56,6 +56,8 @@ static struct {
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
     int debugDumps;            /* hex dumps of unparsable auth frames (max 3) */
+    long hostapdLogPos;        /* how far we have read hostapd's log */
+    long lastHpPollMs;
     uint8_t adv[1536];
     size_t advLen;
     uint8_t appData[LDN_MAX_APP_DATA];
@@ -672,6 +674,42 @@ static void note_station(const uint8_t src[6])
          src[4], src[5]);
 }
 
+/* hostapd's own log is the only place an association shows up before any data frame:
+ * a console that found the room associates first, then sends the auth frame. Watching it
+ * separates "the console never saw us" from "it joined but our auth did not answer". */
+static void poll_hostapd_log(void)
+{
+    FILE *f = fopen(HOSTAPD_LOG, "r");
+    if (!f) return;
+    if (fseek(f, room.hostapdLogPos, SEEK_SET) != 0) {
+        fclose(f);
+        return;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        const char *connected = strstr(line, "AP-STA-CONNECTED");
+        const char *disconnected = strstr(line, "AP-STA-DISCONNECTED");
+        unsigned a, b, c, d, e, g;
+        if (connected &&
+            sscanf(connected + strlen("AP-STA-CONNECTED"), " %x:%x:%x:%x:%x:%x", &a, &b, &c, &d, &e,
+                   &g) == 6) {
+            uint8_t mac[6] = {(uint8_t) a, (uint8_t) b, (uint8_t) c, (uint8_t) d, (uint8_t) e,
+                              (uint8_t) g};
+            int known = find_station(mac) >= 0;
+            if (find_station(mac) < 0) on_associated(mac);
+            if (!known)
+                emit("LDN_ROOM sta associated %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
+                     mac[2], mac[3], mac[4], mac[5]);
+        } else if (disconnected &&
+                   sscanf(disconnected + strlen("AP-STA-DISCONNECTED"), " %x:%x:%x:%x:%x:%x", &a,
+                          &b, &c, &d, &e, &g) == 6) {
+            emit("LDN_ROOM sta disconnected %02x:%02x:%02x:%02x:%02x:%02x", a, b, c, d, e, g);
+        }
+    }
+    room.hostapdLogPos = ftell(f);
+    fclose(f);
+}
+
 static void *room_loop(void *arg)
 {
     (void) arg;
@@ -727,6 +765,10 @@ static void *room_loop(void *arg)
         if (now - lastAdv >= ADVERT_MS) {
             lastAdv = now;
             send_advertisement();
+        }
+        if (now - room.lastHpPollMs >= 1000) {
+            room.lastHpPollMs = now;
+            poll_hostapd_log();
         }
         if (now - room.lastStatusMs >= 15000) {
             room.lastStatusMs = now;
