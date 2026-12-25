@@ -617,6 +617,8 @@ static void handle_auth_frame(const uint8_t *src, const uint8_t *body, size_t le
                                        work, sizeof(work));
     if (len2 < 0) return;
     send_eth(src, 0x88b7, response, (size_t)len2);
+    emit("LDN_ROOM auth response sent to %02x:%02x:%02x:%02x:%02x:%02x len=%d", src[0], src[1],
+         src[2], src[3], src[4], src[5], len2);
     RoomMember *m = &room.members[slot];
     if (!m->authenticated) {
         m->authenticated = 1;

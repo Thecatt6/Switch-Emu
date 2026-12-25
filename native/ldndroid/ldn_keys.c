@@ -163,11 +163,12 @@ int ldn_host_parse_request(const ldn_network_t *net, const uint8_t *frame, size_
     uint8_t expected[32];
     little_id(net, expected);
     if (header[0] != net->version || header[3] != 0 ||
-        header[5] != (net->protocol == 3 ? 1 : 0) ||
         memcmp(header + 8, expected, 32) != 0 || memcmp(header + 40, net->random, 16) != 0)
         return 0;
+    /* header[5] is "padding (always 0)" per switchbrew but 1 in GB-Link's protocol-3
+     * frames: accept both, the GCM tag below is the real check. */
     int size = header[1] | (header[4] << 8);
-    if (len != (size_t)(78 + size + (net->protocol == 3 ? 16 : 0))) return 0;
+    if (len < (size_t)(78 + size + (net->protocol == 3 ? 16 : 0))) return 0;
     if ((size_t)size > work_cap) return 0;
     uint8_t *payload = work;
     memcpy(out->joiner_random, header + 56, 16);
