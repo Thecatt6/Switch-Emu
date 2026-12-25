@@ -115,7 +115,7 @@ jobs:
           make -j4 \
             CC=aarch64-linux-android24-clang \
             AR=aarch64-linux-android-ar \
-            LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
+            LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -lm -static" \
             LIBS_c="" \
             hostapd > ../../hostapd-make.log 2>&1 || { tail -60 ../../hostapd-make.log; exit 1; }
           aarch64-linux-android-strip hostapd
