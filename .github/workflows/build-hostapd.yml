@@ -107,7 +107,7 @@ jobs:
             AR=aarch64-linux-android-ar \
             LIBS="-L$(pwd)/../../libnl-libnl3_11_0/out/lib -lnl-3 -lnl-genl-3 -static" \
             LIBS_c="" \
-            hostapd > ../hostapd-make.log 2>&1 || { tail -60 ../hostapd-make.log; exit 1; }
+            hostapd > ../../hostapd-make.log 2>&1 || { tail -60 ../../hostapd-make.log; exit 1; }
           aarch64-linux-android-strip hostapd
           file hostapd
           ls -la hostapd
@@ -126,12 +126,13 @@ jobs:
           {
             echo "LIBNL_MODE=${LIBNL_MODE:-n/a} (run ${{ github.run_id }})"
             echo '```'
-            tail -c 3000 libnl-autogen.log 2>/dev/null
-            tail -c 3000 libnl-configure.log 2>/dev/null
-            tail -c 3000 libnl-make.log 2>/dev/null
-            tail -c 4000 hostapd-make.log 2>/dev/null
+            tail -c 2000 libnl-autogen.log 2>/dev/null || true
+            tail -c 2000 libnl-configure.log 2>/dev/null || true
+            tail -c 2000 libnl-make.log 2>/dev/null || true
+            tail -c 6000 hostapd-make.log 2>/dev/null || true
+            tail -c 3000 hostapd-2.11/hostapd-make.log 2>/dev/null || true
             echo '```'
-          } > ci-diag.md
+          } > ci-diag.md || true
           git add -f ci-diag.md
-          git commit -m "CI diag (run ${{ github.run_id }})"
-          git push
+          git commit -m "CI diag (run ${{ github.run_id }})" || true
+          git push || true
