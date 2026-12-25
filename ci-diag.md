@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51693310616)
+LIBNL_MODE=manual (run 51693899731)
 ```
 configure.ac:9: installing 'build-aux/install-sh'
 configure.ac:9: installing 'build-aux/missing'
@@ -63,25 +63,24 @@ libnl 3.11.0 configuration:
     check: no
     CXX: g++ (only used for tests)
 
-  | ^
+vm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:41:1: error: unknown type name 'in_addr_t'
+   41 | in_addr_t inet_lnaof(struct in_addr __addr);
+      | ^
+/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:42:30: error: unknown type name 'in_addr_t'
+   42 | struct in_addr inet_makeaddr(in_addr_t __net, in_addr_t __host);
+      |                              ^
+/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:42:47: error: unknown type name 'in_addr_t'
+   42 | struct in_addr inet_makeaddr(in_addr_t __net, in_addr_t __host);
+      |                                               ^
+8 errors generated.
 /home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:43:1: error: unknown type name 'in_addr_t'
    43 | in_addr_t inet_netof(struct in_addr __addr);
       | ^
-./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
-  678 |         in_addr_t addr4;
-      |         ^
+8 errors generated.
 /home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
    44 | in_addr_t inet_network(const char* _Nonnull __s);
       | ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
-   44 | in_addr_t inet_network(const char* _Nonnull __s);
-      | ^
-In file included from lib/addr.c:24:
-In file included from ./include/nl-default.h:8:
-./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
-  669 |                 return sizeof(in_addr_t);
-      |                               ^
-In file included from lib/cache.c:46:
+In file included from lib/attr.c:6:
 In file included from ./include/nl-default.h:8:
 ./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
   669 |                 return sizeof(in_addr_t);
@@ -89,112 +88,91 @@ In file included from ./include/nl-default.h:8:
 ./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
   678 |         in_addr_t addr4;
       |         ^
-./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
-  678 |         in_addr_t addr4;
-      |         ^
-8 errors generated.
-8 errors generated.
-8 errors generated.
-make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
-make: *** Waiting for unfinished jobs....
-make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
 make: *** [Makefile:4317: lib/libnl_3_la-addr.lo] Error 1
+make: *** Waiting for unfinished jobs....
+make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
 8 errors generated.
 make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
-name[IFNAMSIZ];
-      |             ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:39:9: warning: 'NLM_F_REQUEST' macro redefined [-Wmacro-redefined]
-   39 | #define NLM_F_REQUEST 1
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:49:9: note: previous definition is here
-   49 | #define NLM_F_REQUEST 0x01
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:48:9: warning: 'NLMSG_ALIGNTO' macro redefined [-Wmacro-redefined]
-   48 | #define NLMSG_ALIGNTO 4
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:67:9: note: previous definition is here
-   67 | #define NLMSG_ALIGNTO 4U
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:51:9: warning: 'NLMSG_LENGTH' macro redefined [-Wmacro-redefined]
-   51 | #define NLMSG_LENGTH(len) ((len) + NLMSG_ALIGN(sizeof(struct nlmsghdr)))
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:70:9: note: previous definition is here
-   70 | #define NLMSG_LENGTH(len) ((len) + NLMSG_HDRLEN)
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:53:9: warning: 'NLMSG_DATA' macro redefined [-Wmacro-redefined]
-   53 | #define NLMSG_DATA(nlh) ((void*) (((char*) nlh) + NLMSG_LENGTH(0)))
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:72:9: note: previous definition is here
-   72 | #define NLMSG_DATA(nlh) ((void *) (((char *) nlh) + NLMSG_HDRLEN))
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:54:9: warning: 'NLMSG_NEXT' macro redefined [-Wmacro-redefined]
-   54 | #define NLMSG_NEXT(nlh,len) ((len) -= NLMSG_ALIGN((nlh)->nlmsg_len), \
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:73:9: note: previous definition is here
-   73 | #define NLMSG_NEXT(nlh,len) ((len) -= NLMSG_ALIGN((nlh)->nlmsg_len), (struct nlmsghdr *) (((char *) (nlh)) + NLMSG_ALIGN((nlh)->nlmsg_len)))
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:57:9: warning: 'NLMSG_OK' macro redefined [-Wmacro-redefined]
-   57 | #define NLMSG_OK(nlh,len) ((len) >= (int) sizeof(struct nlmsghdr) && \
-      |         ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:74:9: note: previous definition is here
-   74 | #define NLMSG_OK(nlh,len) ((len) >= (int) sizeof(struct nlmsghdr) && (nlh)->nlmsg_len >= sizeof(struct nlmsghdr) && (nlh)->nlmsg_len <= (len))
-      |         ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:76:8: error: redefinition of 'sockaddr_nl'
-   76 | struct sockaddr_nl
-      |        ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:36:8: note: previous definition is here
-   36 | struct sockaddr_nl {
-      |        ^
-In file included from ../src/drivers/driver_hostap.c:23:
-../src/drivers/priv_netlink.h:84:8: error: redefinition of 'nlmsghdr'
-   84 | struct nlmsghdr
-      |        ^
-/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/linux/netlink.h:42:8: note: previous definition is here
-   42 | struct nlmsghdr {
-      |        ^
-../src/drivers/driver_hostap.c:218:15: error: variable has incomplete type 'struct ifreq'
-  218 |         struct ifreq ifr;
-      |                      ^
-../src/drivers/driver_hostap.c:218:9: note: forward declaration of 'struct ifreq'
-  218 |         struct ifreq ifr;
-      |                ^
-../src/drivers/driver_hostap.c:353:15: error: variable has incomplete type 'struct ifreq'
-  353 |         struct ifreq ifr;
-      |                      ^
-../src/drivers/driver_hostap.c:353:9: note: forward declaration of 'struct ifreq'
-  353 |         struct ifreq ifr;
-      |                ^
-../src/drivers/driver_hostap.c:385:17: error: no member named 'ifr_name' in 'struct iwreq'
-  385 |         os_strlcpy(iwr.ifr_name, drv->iface, IFNAMSIZ);
-      |                    ~~~ ^
-../src/drivers/driver_hostap.c:502:17: error: no member named 'ifr_name' in 'struct iwreq'
-  502 |         os_strlcpy(iwr.ifr_name, drv->iface, IFNAMSIZ);
-      |                    ~~~ ^
-../src/drivers/driver_hostap.c:560:17: error: no member named 'ifr_name' in 'struct iwreq'
-  560 |         os_strlcpy(iwr.ifr_name, drv->iface, IFNAMSIZ);
-      |                    ~~~ ^
-../src/drivers/driver_hostap.c:921:17: error: no member named 'ifr_name' in 'struct iwreq'
-  921 |         os_strlcpy(iwr.ifr_name, drv->iface, IFNAMSIZ);
-      |                    ~~~ ^
-../src/drivers/driver_hostap.c:1068:17: error: no member named 'ifr_name' in 'struct iwreq'
- 1068 |         os_strlcpy(iwr.ifr_name, drv->iface, IFNAMSIZ);
-      |                    ~~~ ^
-6 warnings and 12 errors generated.
-  CC  ../src/ap/ieee802_11_he.c
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-make: *** [../src/build.rules:86: /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/drivers/driver_hostap.o] Error 1
-make: *** Waiting for unfinished jobs....
-  CC  ../src/ap/ctrl_iface_ap.c
-  CC  ctrl_iface.c
-  CC  ../src/drivers/driver_nl80211.c
+8 errors generated.
+make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
+nner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:535 (../src/common/dpp_pkex.c:535)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced 3 more times
+
+ld.lld: error: undefined symbol: crypto_ec_deinit
+>>> referenced by dpp_pkex.c:157 (../src/common/dpp_pkex.c:157)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_init)
+>>> referenced by dpp_pkex.c:574 (../src/common/dpp_pkex.c:574)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:897 (../src/common/dpp_pkex.c:897)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+>>> referenced 9 more times
+
+ld.lld: error: undefined symbol: crypto_ec_point_from_bin
+>>> referenced by dpp_pkex.c:450 (../src/common/dpp_pkex.c:450)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:806 (../src/common/dpp_pkex.c:806)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+
+ld.lld: error: undefined symbol: crypto_ec_point_is_at_infinity
+>>> referenced by dpp_pkex.c:452 (../src/common/dpp_pkex.c:452)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:456 (../src/common/dpp_pkex.c:456)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:808 (../src/common/dpp_pkex.c:808)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+>>> referenced 3 more times
+
+ld.lld: error: undefined symbol: crypto_ec_point_is_on_curve
+>>> referenced by dpp_pkex.c:453 (../src/common/dpp_pkex.c:453)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:457 (../src/common/dpp_pkex.c:457)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:809 (../src/common/dpp_pkex.c:809)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+>>> referenced 1 more times
+
+ld.lld: error: undefined symbol: crypto_ec_point_invert
+>>> referenced by dpp_pkex.c:454 (../src/common/dpp_pkex.c:454)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:810 (../src/common/dpp_pkex.c:810)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+>>> referenced by dpp_crypto.c:2371 (../src/common/dpp_crypto.c:2371)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_decrypt_e_id)
+
+ld.lld: error: undefined symbol: crypto_ec_prime_len
+>>> referenced by dpp_pkex.c:497 (../src/common/dpp_pkex.c:497)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+
+ld.lld: error: undefined symbol: crypto_ec_key_set_pub
+>>> referenced by dpp_pkex.c:496 (../src/common/dpp_pkex.c:496)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_req)
+>>> referenced by dpp_pkex.c:829 (../src/common/dpp_pkex.c:829)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_pkex.o:(dpp_pkex_rx_exchange_resp)
+>>> referenced by dpp_crypto.c:245 (../src/common/dpp_crypto.c:245)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_set_pubkey_point)
+>>> referenced 4 more times
+
+ld.lld: error: undefined symbol: crypto_ec_key_debug_print
+>>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_debug_print_key)
+>>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_gen_keypair)
+>>> referenced by dpp_crypto.c:84 (../src/common/dpp_crypto.c:84)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_pkex_derive_Qi)
+>>> referenced 4 more times
+
+ld.lld: error: undefined symbol: crypto_ec_key_get_ecprivate_key
+>>> referenced by dpp_backup.c:155 (../src/common/dpp_backup.c:155)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_backup.o:(dpp_build_enveloped_data)
+>>> referenced by dpp_crypto.c:86 (../src/common/dpp_crypto.c:86)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_crypto.o:(dpp_debug_print_key)
+>>> referenced by dpp_backup.c:46 (../src/common/dpp_backup.c:46)
+>>>               /home/runner/work/Switch-Emu/Switch-Emu/hostapd-2.11/build/hostapd/src/common/dpp_backup.o:(dpp_build_enveloped_data)
+>>> referenced 11 more times
+
+ld.lld: error: too many errors emitted, stopping now (use --error-limit=0 to see all errors)
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+make: *** [Makefile:1310: hostapd] Error 1
 ```
