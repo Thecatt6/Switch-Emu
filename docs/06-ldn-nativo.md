@@ -73,6 +73,9 @@ invariante bionic arm64: p_align>=64 E p_vaddr%64==0 — verificata da `.github/
 | L2 bidirezionale: ARP reply (ip neigh lladdr visibile) | ✅ |
 | DHCP | non serve: la stanza LDN usa IP link-local statici (169.254.x.x, come GB-Link) |
 | associazione con hostapd VENDOR | (fantasma) — vendor è rotto, non usarlo MAI |
+| **esito di `CMD_FRAME`** | ⚠️ **inaffidabile**: nel sorgente del kernel (qcacld-3.0, `wlan_hdd_p2p.c`) `__wlan_hdd_mgmt_tx()` chiama `wlan_cfg80211_mgmt_tx()` e poi **restituisce sempre 0**, scartando lo status. Verificato sul campo: 146 frame "accettati", 0 in onda (cattura con `scan --follow`). La sola verifica valida è lo sniffer |
+| **via alternativa** | qcacld espone il comando `SENDACTIONFRAME` (`wlan_hdd_ioctl.c`), che costruisce lui l'action frame e aborta gli scan in corso: percorso pensato per l'invio immediato di frame action |
+| **canale del monitor** | non si imposta con nl80211 (`EBUSY`/`EINVAL`); il vendor espone `/sys/class/net/<if>/monitor_mode_channel` (`"<canale> <mac_id>"` → `wlan_hdd_set_mon_chan()`) |
 | **monitor su p2p0 + AP attivo insieme** | ❌ il retype monitor uccide i beacon/la stazione dell'AP: **non coesistono su scsc_wlbt** |
 | injection da monitor (deauth AF_PACKET) | ❌ non arriva al client |
 | TX frame arbitrari | **via nl80211 CMD_FRAME sull'interfaccia AP** (il driver TX-esce assoc-resp costruite da hostapd → path dimostrato; iw 6.17 di questo telefono NON ha `iw dev X frame`) |
