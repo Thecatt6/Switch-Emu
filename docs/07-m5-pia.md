@@ -118,7 +118,7 @@ Due modi per avere la prova diretta:
 
 0. **Misurato**: con `scan --follow` (che non cambia canale e non tocca `wlan0`) la cattura
    funziona — 137 beacon della nostra AP — e vede **0 advertisement**. Quindi su questo chip
-   `nl80211 CMD_FRAME` accetta il frame e non lo trasmette. Da qui `--adv-tx monitor`: se il
+   `nl80211 CMD_FRAME` accetta il frame e non lo trasmette. Da qui `--adv-tx monitor`, oppure `--adv-tx vendor`: se il
    chip rifiuta il TX dall'interfaccia AP, si inietta (radiotap + frame) dall'interfaccia
    monitor, che invece riceve e trasmette sul canale corrente. Verifica: `scan --follow` in un
    secondo terminale deve vedere i nostri advertisement.

@@ -52,7 +52,7 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
-    int advType, addr3Broadcast, ldnVersion, advTxMonitor;
+    int advType, addr3Broadcast, ldnVersion, advTxMonitor, advTxVendor;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
@@ -654,7 +654,11 @@ static void send_advertisement(void)
     /* CMD_FRAME on this chip accepts the frame and never puts it on the air (measured with the
      * sniffer: 0 advertisements while 137 beacons were captured). The monitor interface does
      * transmit, so it is a selectable path. */
-    int error = room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+    /* the vendor path takes the payload only: the driver prepends the 802.11 header and uses
+     * the interface MAC as addr2, so the header built above is bypassed there */
+    int error = room.advTxVendor ? wifi_vendor_send_action("wlan0", room.adv, room.advLen,
+                                                           room.channel, room.apMac)
+              : room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
                                   : wifi_send_frame(frame, 24 + room.advLen, freq);
     if (error < 0) {
         if (!room.advFail++) /* first failure only: the loop repeats 10x a second */
@@ -662,8 +666,10 @@ static void send_advertisement(void)
                  "(le varianti provate sono stampate come LDN_FRAME variant …)",
                  error, strerror(error < 0 ? -error : error));
     } else {
-        if (!room.advOk && !room.advTxMonitor) /* first frame on the air: which attribute set worked */
-            emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
+        if (!room.advOk && !room.advTxMonitor) { /* first frame on the air: which path worked */
+            if (room.advTxVendor) emit("LDN_ROOM adv path=vendor (SENDACTIONFRAME, dwell 100 ms)");
+            else emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
+        }
         ++room.advOk;
     }
 }
@@ -826,6 +832,7 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     room.addr3Broadcast = cfg->addr3_broadcast;
     room.ldnVersion = cfg->ldn_version;
     room.advTxMonitor = cfg->adv_tx_monitor;
+    room.advTxVendor = cfg->adv_tx_vendor;
     if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
     snprintf(room.hostName, sizeof(room.hostName), "%s",
              cfg->host_name ? cfg->host_name : "LDNDROID");
@@ -951,7 +958,9 @@ int ldn_room_adv_probe(int count, unsigned *delta)
         memcpy(frame + 10, room.apMac, 6);
         memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
         memcpy(frame + 24, room.adv, room.advLen);
-        int error = room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+        int error = room.advTxVendor ? wifi_vendor_send_action("wlan0", room.adv, room.advLen,
+                                                               room.channel, room.apMac)
+                  : room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
                                       : wifi_send_frame(frame, 24 + room.advLen, freq);
         if (error < 0) lastError = error;
         else ++accepted;

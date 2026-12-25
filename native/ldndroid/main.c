@@ -107,7 +107,7 @@ static int keys_report(int argc, char **argv)
 static int host_standalone(int argc, char **argv)
 {
     int channel = 6, visible = 0, pia = 1, advType = 3, addr3Broadcast = 0;
-    int dumpAdv = 0, advProbe = 0, advTxMonitor = 0, advSelfcheck = 0;
+    int dumpAdv = 0, advProbe = 0, advTxMonitor = 0, advTxVendor = 0, advSelfcheck = 0;
     uint64_t commId = LDN_FRLG_COMM_ID;
     int sceneId = LDN_FRLG_SCENE_ID, ldnVersion = 0;
     const char *name = "LDNDROID", *keysArg = NULL;
@@ -137,9 +137,10 @@ static int host_standalone(int argc, char **argv)
         else if (!strcmp(argv[i], "--ldn-version") && i + 1 < argc) ldnVersion = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--adv-tx") && i + 1 < argc) {
             const char *path = argv[++i];
-            advTxMonitor = !strcmp(path, "monitor") ? 1 : !strcmp(path, "nl80211") ? 0 : -1;
-            if (advTxMonitor < 0) {
-                fprintf(stderr, "ldndroid host: --adv-tx vuole 'nl80211' o 'monitor'\n");
+            advTxMonitor = !strcmp(path, "monitor") ? 1 : 0;
+            advTxVendor = !strcmp(path, "vendor") ? 1 : 0;
+            if (strcmp(path, "monitor") && strcmp(path, "vendor") && strcmp(path, "nl80211")) {
+                fprintf(stderr, "ldndroid host: --adv-tx vuole 'nl80211', 'monitor' o 'vendor'\n");
                 return 2;
             }
         }
@@ -172,6 +173,7 @@ static int host_standalone(int argc, char **argv)
     cfg.addr3_broadcast = addr3Broadcast;
     cfg.ldn_version = ldnVersion;
     cfg.adv_tx_monitor = advTxMonitor;
+    cfg.adv_tx_vendor = advTxVendor;
     cfg.channel = channel;
     cfg.app_version = LDN_FRLG_APP_VERSION;
     cfg.maximum = LDN_FRLG_MAX_MEMBERS;
@@ -234,11 +236,12 @@ static int host_standalone(int argc, char **argv)
         int seen;
         fprintf(stderr, "ldndroid: auto-verifica, 12 s di ascolto delle nostre trasmissioni...\n");
         sleep(4);
-        seen = wifi_sniff_own_adv(12);
+        /* with monitor TX the capture interface already exists and is on our channel; with the
+         * other two paths there is no monitor interface, so set one up for the check alone */
+        seen = advTxMonitor ? wifi_sniff_own_adv(12) : wifi_sniff_adv(12, channel);
         if (seen < 0) {
             fprintf(stderr,
-                    "LDN_ROOM adv-selfcheck: non ho un'interfaccia monitor da ascoltare (%s):\n"
-                    "  serve --adv-tx monitor, altrimenti non c'e' niente da verificare\n",
+                    "LDN_ROOM adv-selfcheck: non ho potuto aprire un'interfaccia di cattura (%s)\n",
                     strerror(-seen));
         } else {
             fprintf(stderr, "LDN_ROOM adv-selfcheck: %d advertisement nostri in onda %s\n", seen,

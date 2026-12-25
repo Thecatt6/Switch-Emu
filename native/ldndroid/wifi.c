@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <net/if.h>
+#include <stddef.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -211,6 +214,74 @@ static int send_frame_variant(int fd, int family, int ifindex, const uint8_t *fr
     if (variant->noSta) put_attr_flag(attrs, &offset, NL80211_ATTR_FRAME_NO_STA_VALUE);
     put_attr_buf(attrs, &offset, NL80211_ATTR_FRAME, frame, len);
     return nl_command(fd, family, NL80211_CMD_FRAME, attrs, offset);
+}
+
+/* The vendor command payloads, byte for byte as the driver defines them in
+ * wlan_hdd_ioctl.c. `bssid` is ASCII and NUL-terminated, which is exactly how the driver tells
+ * version 2 (< 32-bit int channel, big binary payload) from version 1. */
+struct android_wifi_af_params {
+    unsigned char bssid[18];
+    int channel;
+    int dwell_time;
+    int len;
+    unsigned char data[1040];
+};
+
+struct hdd_priv_data {
+    uint8_t *buf;
+    int used_len;
+    int total_len;
+};
+
+struct vendor_action_cmd {
+    char prefix[16]; /* "SENDACTIONFRAME " including the trailing space */
+    struct android_wifi_af_params params;
+};
+
+/* The driver computes len_wo_payload as sizeof(*params) - 1040 and reads `len` from it, and it
+ * tells v1 from v2 by testing command[33] (the NUL right after the ASCII BSSID). Both must hold
+ * or the command is parsed with the wrong layout: fail at build time instead. */
+_Static_assert(sizeof(struct android_wifi_af_params) == 1072, "af_params layout changed");
+_Static_assert(offsetof(struct android_wifi_af_params, channel) == 20, "channel offset changed");
+_Static_assert(offsetof(struct android_wifi_af_params, len) == 28, "len offset changed");
+_Static_assert(offsetof(struct vendor_action_cmd, params) == 16, "prefix must be 16 bytes");
+_Static_assert(sizeof(struct hdd_priv_data) == 16, "hdd_priv_data layout changed");
+
+int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, int channel,
+                            const uint8_t bssid[6])
+{
+    if (!body || !len || len > sizeof(((struct android_wifi_af_params *) 0)->data))
+        return -EINVAL;
+    if (!bssid) return -EINVAL;
+    struct vendor_action_cmd cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    memcpy(cmd.prefix, "SENDACTIONFRAME ", 16);
+    snprintf((char *) cmd.params.bssid, sizeof(cmd.params.bssid), "%02x:%02x:%02x:%02x:%02x:%02x",
+             bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+    cmd.params.channel = channel;
+    cmd.params.dwell_time = 100; /* ms; the driver passes it straight to the firmware */
+    cmd.params.len = (int) len;
+    memcpy(cmd.params.data, body, len);
+
+    struct hdd_priv_data priv;
+    memset(&priv, 0, sizeof(priv));
+    priv.buf = (uint8_t *) &cmd;
+    priv.used_len = 0;
+    priv.total_len = (int) sizeof(cmd);
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -errno;
+    struct ifreq request;
+    memset(&request, 0, sizeof(request));
+    strncpy(request.ifr_name, iface, IFNAMSIZ - 1);
+    request.ifr_data = (void *) &priv;
+    /* SIOCDEVPRIVATE + 1 is the Android "DRIVER" command ioctl: hdd_driver_ioctl -> the table
+     * lookup on the command string. NB: the driver reports success even when the frame is then
+     * dropped downstream, so only the sniffer can confirm transmission. */
+    int error = ioctl(fd, SIOCDEVPRIVATE + 1, &request);
+    if (error < 0) error = -errno;
+    close(fd);
+    return error;
 }
 
 int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq)

@@ -62,6 +62,11 @@ int wifi_ap_test(unsigned seconds);
  * Used for the room's advertisement action frames. freq 0 = current channel.
  * 0 = sent. */
 int wifi_send_frame(const uint8_t *frame, size_t len, unsigned freq);
+/* qcacld's Android "DRIVER" command path (SIOCDEVPRIVATE + 1) with the vendor SENDACTIONFRAME
+ * command: the driver builds the 802.11 header itself and aborts in-flight scans before sending.
+ * `body` is the action frame payload (category 127 + OUI ...), without any 802.11 header. */
+int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, int channel,
+                            const uint8_t bssid[6]);
 /* Which attribute set the driver accepted for CMD_FRAME (-1 until one works). */
 int wifi_send_frame_path(void);
 const char *wifi_send_frame_path_name(void);
