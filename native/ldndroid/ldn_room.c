@@ -22,6 +22,7 @@
 
 #include "ldn_keys.h"
 #include "wifi.h"
+static void copy_source_mac(const uint8_t fallback[6], uint8_t out[6]);
 
 #define PIA_PORT 12345
 #define HOSTAPD_CONF "/data/local/tmp/ldn-hostapd.conf"
@@ -644,7 +645,7 @@ static void send_advertisement(void)
     frame[1] = 0x00;
     frame[2] = frame[3] = 0;
     memcpy(frame + 4, kBroadcast, 6);
-    memcpy(frame + 10, room.apMac, 6);
+    copy_source_mac(room.apMac, frame + 10);
     /* addr3: the room's BSSID (correct 802.11) or broadcast (what GB-Link's ESP32 sends).
      * Kept selectable because "the console ignores it" is invisible from our side. */
     memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
@@ -676,6 +677,27 @@ static void send_advertisement(void)
 
 /* any L2 frame from a non-host MAC means a station is on the air: immediate feedback
  * (a phone shows up as soon as it sends its first DHCP/ARP frame) */
+static void copy_source_mac(const uint8_t fallback[6], uint8_t out[6])
+{
+    /* addr2 must be the address of the interface that carries CMD_FRAME: cfg80211 and the driver
+     * both validate it, and a P2P device has its own MAC. Read once, then cached. */
+    const char *iface = wifi_tx_iface();
+    if (!iface || !strcmp(iface, "wlan0")) {
+        memcpy(out, fallback, 6);
+        return;
+    }
+    static char cachedFor[32];
+    static uint8_t cached[6];
+    if (strcmp(cachedFor, iface)) {
+        if (wifi_iface_mac(iface, cached) != 0) {
+            memcpy(out, fallback, 6);
+            return;
+        }
+        snprintf(cachedFor, sizeof(cachedFor), "%s", iface);
+    }
+    memcpy(out, cached, 6);
+}
+
 static void note_station(const uint8_t src[6])
 {
     int slot = find_station(src);

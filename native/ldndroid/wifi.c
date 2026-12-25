@@ -1,6 +1,8 @@
 /* ldndroid: radio scan engine (M2). MPL-2.0 original code. */
 #include "wifi.h"
 
+static int iface_flags(const char *name, short set, short clear);
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -99,6 +101,32 @@ void wifi_set_tx_iface(const char *name)
 }
 
 const char *wifi_tx_iface(void) { return sTxIface; }
+
+/* cfg80211 answers ENETDOWN for CMD_FRAME on an interface that is not running, so a P2P device
+ * (p2p0 ships down on this phone) has to be raised before anything can be sent from it. */
+int wifi_iface_up(const char *name)
+{
+    if (!name || !*name) return -EINVAL;
+    int error = iface_flags(name, IFF_UP, 0);
+    if (error) return error;
+    return 0;
+}
+
+int wifi_iface_mac(const char *name, uint8_t mac[6])
+{
+    char path[96], text[32] = "";
+    snprintf(path, sizeof(path), "/sys/class/net/%s/address", name);
+    FILE *file = fopen(path, "r");
+    if (!file) return -errno;
+    int ok = fgets(text, sizeof(text), file) != NULL;
+    fclose(file);
+    unsigned values[6];
+    if (!ok || sscanf(text, "%x:%x:%x:%x:%x:%x", &values[0], &values[1], &values[2], &values[3],
+                      &values[4], &values[5]) != 6)
+        return -EINVAL;
+    for (int i = 0; i < 6; ++i) mac[i] = (uint8_t) values[i];
+    return 0;
+}
 
 static int wlan_ifindex(void)
 {

@@ -152,7 +152,20 @@ static int host_standalone(int argc, char **argv)
             /* which netdev carries the action frame: wlan0 (the SAP) or a device like p2p0.
              * The driver's mgmt_tx is in the P2P module, so the interface may matter. */
             wifi_set_tx_iface(argv[++i]);
-            fprintf(stderr, "ldndroid host: advertisement inviato da %s\n", wifi_tx_iface());
+            if (strcmp(wifi_tx_iface(), "wlan0")) {
+                /* a P2P device ships down: cfg80211 would answer ENETDOWN for every frame.
+                 * It is also kept out of reach of the sniffer, which would otherwise retype the
+                 * very interface we are transmitting from and end the test before it starts. */
+                int up = wifi_iface_up(wifi_tx_iface());
+                wifi_protect_interface(wifi_tx_iface());
+                if (up) {
+                    fprintf(stderr, "ldndroid host: non riesco ad alzare %s (%s)\n",
+                            wifi_tx_iface(), strerror(-up));
+                    return 2;
+                }
+                fprintf(stderr, "ldndroid host: advertisement inviato da %s (alzata ora), "
+                                "cattura su un'altra interfaccia\n", wifi_tx_iface());
+            }
         }
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) sceneId = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--commid") && i + 1 < argc) commId = strtoull(argv[++i], NULL, 16);
