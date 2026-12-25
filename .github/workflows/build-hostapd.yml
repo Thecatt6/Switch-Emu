@@ -101,6 +101,14 @@ jobs:
           CONFIG_NO_RADIUS=y
           CONFIG_NO_ACCOUNTING=y
           CONFIG_NO_VLAN=y
+          # ECC non disponibile col TLS interno: fuori tutto ciò che la usa
+          CONFIG_DPP=
+          CONFIG_DPP2=
+          CONFIG_DPP3=
+          CONFIG_SAE=
+          CONFIG_SAE_PK=
+          CONFIG_OWE=
+          CONFIG_PASN=
           CFLAGS += -I$(pwd)/../../libnl-libnl3_11_0/out/include/libnl3
           EOF
           make clean || true
