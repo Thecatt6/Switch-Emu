@@ -1,4 +1,4 @@
-LIBNL_MODE=manual (run 51694549719)
+LIBNL_MODE=manual (run 51694828556)
 ```
 configure.ac:9: installing 'build-aux/install-sh'
 configure.ac:9: installing 'build-aux/missing'
@@ -63,49 +63,41 @@ libnl 3.11.0 configuration:
     check: no
     CXX: g++ (only used for tests)
 
-orrkk((ccoonnsstt  cchhar* _Noanrn*u l_lN o_n_nsu)l;l
-       _| _^s
-);
+ot/usr/include/arpa/inet.h:43:1: error: unknown type name 'in_addr_t'
+   43 | in_addr_t inet_netof(struct in_addr __addr);
       | ^
-In file included from In file included from lib/cache_mngr.clib/addr.c::2924:
-:
-In file included from In file included from ./include/nl-default.h./include/nl-default.h::88:
-:
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::669669::1717::  error: error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
-
-    669669 |  |                                 rreettuurrnn  ssiizzeeooff((iinn__aaddddrr__tt));;
-
-            | |                               ^                              ^
-
-In file included from In file included from lib/attr.clib/cache.c::646:
-:
-In file included from In file included from ./include/nl-default.h./include/nl-default.h::88:
-:
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::669669::1717::  error: error: use of undeclared identifier 'in_addr_t'use of undeclared identifier 'in_addr_t'
-
-    669669 |  |                                 rreettuurrnn  ssiizzeeooff((iinn__aaddddrr__tt));;
-
-            | |                               ^                              ^
-
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
-
-    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
-
-            | |         ^        ^
-
-./include/base/nl-base-utils.h./include/base/nl-base-utils.h::678678::22::  error: error: unknown type name 'in_addr_t'unknown type name 'in_addr_t'
-
-    678678 |  |                 iinn__aaddddrr__tt  aaddddrr44;;
-
-            | |         ^        ^
-
+/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:43:1: error: unknown type name 'in_addr_t'
+   43 | in_addr_t inet_netof(struct in_addr __addr);
+      | ^
+/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
+   44 | in_addr_t inet_network(const char* _Nonnull __s);
+      | ^
+/home/runner/work/Switch-Emu/Switch-Emu/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/../sysroot/usr/include/arpa/inet.h:44:1: error: unknown type name 'in_addr_t'
+   44 | in_addr_t inet_network(const char* _Nonnull __s);
+      | ^
+In file included from lib/attr.c:6:
+In file included from ./include/nl-default.h:8:
+./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
+  669 |                 return sizeof(in_addr_t);
+      |                               ^
+In file included from lib/cache.c:46:
+In file included from ./include/nl-default.h:8:
+./include/base/nl-base-utils.h:669:17: error: use of undeclared identifier 'in_addr_t'
+  669 |                 return sizeof(in_addr_t);
+      |                               ^
+./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
+  678 |         in_addr_t addr4;
+      |         ^
+./include/base/nl-base-utils.h:678:2: error: unknown type name 'in_addr_t'
+  678 |         in_addr_t addr4;
+      |         ^
 8 errors generated.
 8 errors generated.
 8 errors generated.
 make: *** [Makefile:4317: lib/libnl_3_la-addr.lo] Error 1
 make: *** Waiting for unfinished jobs....
-8 errors generated.
 make: *** [Makefile:4338: lib/libnl_3_la-cache_mngr.lo] Error 1
+8 errors generated.
 make: *** [Makefile:4324: lib/libnl_3_la-attr.lo] Error 1
 make: *** [Makefile:4331: lib/libnl_3_la-cache.lo] Error 1
 PKG_CONFIG_PATH environment variable
@@ -115,17 +107,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha1-internal.c
   CC  ../src/crypto/md5-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/tls/bignum.c
+  CC  ../src/crypto/sha1-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -140,7 +127,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/tls/bignum.c
   CC  ../src/crypto/sha256.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -160,12 +152,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha256-internal.c
+  CC  ../src/crypto/sha384-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/crypto/sha384-internal.c
+  CC  ../src/crypto/sha256-internal.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -175,17 +167,12 @@ Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/utils/base64.c
   CC  ../src/crypto/random.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
-Package libnl-3.0 was not found in the pkg-config search path.
-Perhaps you should add the directory containing `libnl-3.0.pc'
-to the PKG_CONFIG_PATH environment variable
-Package 'libnl-3.0', required by 'virtual:world', not found
-  CC  ../src/tls/asn1.c
+  CC  ../src/utils/base64.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
@@ -196,6 +183,11 @@ Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
 Package 'libnl-3.0', required by 'virtual:world', not found
   CC  ../src/ap/wmm.c
+Package libnl-3.0 was not found in the pkg-config search path.
+Perhaps you should add the directory containing `libnl-3.0.pc'
+to the PKG_CONFIG_PATH environment variable
+Package 'libnl-3.0', required by 'virtual:world', not found
+  CC  ../src/tls/asn1.c
 Package libnl-3.0 was not found in the pkg-config search path.
 Perhaps you should add the directory containing `libnl-3.0.pc'
 to the PKG_CONFIG_PATH environment variable
