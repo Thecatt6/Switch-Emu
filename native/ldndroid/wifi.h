@@ -35,6 +35,10 @@ int wifi_monitor_rooms(struct WifiRoom *out, int max, unsigned seconds);
  * Returns how many LDN advertisements were seen, or a negative errno. */
 int wifi_sniff_adv(unsigned seconds, int channel);
 
+/* Protects an interface from ever being converted to monitor: called with "wlan0" while the
+ * room is up, so a scan can never take the AP down. */
+void wifi_protect_interface(const char *name);
+
 /* Transmitting the advertisement from a monitor interface instead of CMD_FRAME. Measured on
  * the field device: CMD_FRAME on the AP interface returns success and nothing reaches the air
  * (verified with the sniffer), while the monitor interface receives fine. So this path builds

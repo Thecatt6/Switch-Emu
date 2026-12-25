@@ -562,6 +562,13 @@ struct MonitorSetup {
     int wlan0Downed;       /* we brought wlan0 down with SIOCSIFFLAGS */
 };
 
+static char sProtected[16];
+
+void wifi_protect_interface(const char *name)
+{
+    snprintf(sProtected, sizeof(sProtected), "%s", name ? name : "");
+}
+
 static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
 {
     memset(setup, 0, sizeof(*setup));
@@ -583,6 +590,10 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
         {"wlan0", MON_RETYPE_WLAN0},
     };
     for (unsigned i = 0; i < sizeof(retype) / sizeof(retype[0]); ++i) {
+        if (sProtected[0] && !strcmp(retype[i].name, sProtected)) {
+            printf("monitor: %s ospita la stanza, non la converto\n", retype[i].name);
+            continue;
+        }
         int ifindex = sysfs_ifindex(retype[i].name);
         if (!ifindex) continue;
         /* a type change usually requires the interface down */
@@ -921,7 +932,18 @@ int wifi_sniff_adv(unsigned seconds, int channel)
         return family;
     }
     struct MonitorSetup setup;
-    int error = monitor_setup(fd, family, &setup);
+    int borrowed = 0;
+    if (channel == 0 && monTx.open) {
+        /* the room already put an interface in monitor to transmit: reuse it instead of
+         * re-typing anything (which could take wlan0 — the AP — down) */
+        memset(&setup, 0, sizeof(setup));
+        setup.kind = -1;              /* borrowed: nothing to restore */
+        setup.ifindex = monTx.ifindex;
+        snprintf(setup.name, sizeof(setup.name), "%s", monTx.name);
+        borrowed = 1;
+        printf("sniff: riuso l'interfaccia monitor %s del trasmettitore\n", setup.name);
+    }
+    int error = borrowed ? 0 : monitor_setup(fd, family, &setup);
     if (error) {
         printf("sniff: nessuna via al monitor su questo driver (%s)\n", strerror(-error));
         close(fd);
@@ -934,7 +956,7 @@ int wifi_sniff_adv(unsigned seconds, int channel)
     }
     /* follow mode must not touch the radio at all: our AP owns the channel and tearing wlan0
      * down would kill the very room we are trying to watch */
-    if (channel != 0 && (error = monitor_prepare_channels(fd, family, &setup))) {
+    if (!borrowed && channel != 0 && (error = monitor_prepare_channels(fd, family, &setup))) {
         monitor_teardown(fd, family, &setup);
         close(fd);
         return error;
@@ -1001,7 +1023,7 @@ int wifi_sniff_adv(unsigned seconds, int channel)
         }
     }
     close(packet);
-    monitor_teardown(fd, family, &setup);
+    if (!borrowed) monitor_teardown(fd, family, &setup);
     close(fd);
     printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
            sManagements, sBeacons, sProbes, sAdvSeen);

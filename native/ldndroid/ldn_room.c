@@ -662,7 +662,7 @@ static void send_advertisement(void)
                  "(le varianti provate sono stampate come LDN_FRAME variant …)",
                  error, strerror(error < 0 ? -error : error));
     } else {
-        if (!room.advOk) /* first frame on the air: which attribute set worked */
+        if (!room.advOk && !room.advTxMonitor) /* first frame on the air: which attribute set worked */
             emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
         ++room.advOk;
     }
@@ -862,6 +862,8 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         return -ENODEV;
     }
 
+    /* from here on this interface hosts the room: a scan must never retype it */
+    wifi_protect_interface("wlan0");
     /* radio: framework off, no monitor residue, our AP up */
     run_cmd("svc wifi disable");
     usleep(400 * 1000);
