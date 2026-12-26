@@ -597,15 +597,34 @@ int main(int argc, char **argv)
         const char *ifname = argc > 5 && argv[5][0] != '-' ? argv[5] : "wlan0";
         unsigned freq = 0;
         int seconds = 12, plain = 0;
+        uint8_t pmkStorage[32];
+        const uint8_t *pmk = NULL;
         for (int i = 5; i < argc; ++i) {
             if (!strcmp(argv[i], "--plain")) plain = 1;
+            if (!strcmp(argv[i], "--eapol") && i + 1 < argc) {
+                /* give the firmware a PMK and claim EAPOL: if the room answers with a 1/4 it has
+                 * an authenticator, if it stays silent it does not (the reference hooks it away) */
+                if (strlen(argv[i + 1]) != 64) {
+                    printf("join: --eapol vuole una PMK di 64 caratteri hex (32 byte)\n");
+                    return 1;
+                }
+                for (int b = 0; b < 32; ++b) {
+                    unsigned value = 0;
+                    if (sscanf(argv[i + 1] + 2 * b, "%2x", &value) != 1) {
+                        printf("join: PMK non esadecimale\n");
+                        return 1;
+                    }
+                    pmkStorage[b] = (uint8_t) value;
+                }
+                pmk = pmkStorage;
+            }
             if (!strcmp(argv[i], "--channel") && i + 1 < argc) {
                 int channel = atoi(argv[i + 1]);
                 if (channel >= 1 && channel <= 13) freq = 2412 + 5 * (unsigned) (channel - 1);
             }
             if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[i + 1]);
         }
-        return wifi_join(ifname, mac, argv[3], key, freq, seconds, plain) ? 1 : 0;
+        return wifi_join(ifname, mac, argv[3], key, freq, seconds, plain, pmk) ? 1 : 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
         /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
@@ -688,6 +707,8 @@ int main(int argc, char **argv)
             "       | ldndroid decode <hex dell'advertisement>\n"
             "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N] [--channel C]\n"
             "       | ldndroid join <bssid> <ssid> <data-key-hex> [ifname] [--channel C] [--seconds N]\n"
+            "  --eapol <pmk-hex>: control port su 0x888e con una PMK qualsiasi, per vedere se la\n"
+            "           stanza ha un authenticator (se non manda 1/4, non ce l'ha)\n"
             "  --plain: associazione aperta, senza RSN ne' privacy (qcacld rifiuta una PSK\n"
             "           senza PMK: status 1025)\n"
             "  join: la stanza non ha authenticator: si entra installando il data key LDN come\n"

@@ -2229,7 +2229,7 @@ static const uint8_t kRsnElement[] = {
  * because CONTROL_PORT_OVER_NL80211 is answered with EOPNOTSUPP unless the wiphy advertises
  * NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211 and implements tx_control_port. */
 static int join_send(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
-                     const char *ssid, int overNl, int plain)
+                     const char *ssid, int overNl, int plain, const uint8_t *pmk)
 {
     uint8_t attrs[640];
     size_t off = 0;
@@ -2248,8 +2248,12 @@ static int join_send(int fd, int family, int ifindex, const uint8_t bssid[6], un
         put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
         put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
     }
+    if (pmk) put_attr_buf(attrs, &off, NL80211_ATTR_PMK, pmk, 32);
     put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT);
-    put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
+    /* 0x88b7 is the LDN ethertype; with a PMK we instead claim EAPOL, to find out whether the AP
+     * runs an authenticator at all (it does not: the reference hooks the 4-way away). */
+    if (pmk) put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\x8e\x88", 2);
+    else put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
     if (overNl) put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
     put_attr_flag(attrs, &off, NL80211_ATTR_SOCKET_OWNER);
 
@@ -2318,16 +2322,16 @@ static int join_wait_result(int fd, int family, int seconds, uint8_t host[6], in
 
 /* Legacy control port: the frames are ordinary packets of the interface, so a packet socket on
  * the LDN ethertype both receives them and sends them. */
-static int join_watch_packets(const char *ifname, int seconds)
+static int join_watch_packets(const char *ifname, unsigned ethertype, int seconds)
 {
     int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
     if (!ifindex) return -ENODEV;
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(0x88b7));
+    int fd = socket(AF_PACKET, SOCK_RAW, htons((unsigned short) ethertype));
     if (fd < 0) return -errno;
     struct sockaddr_ll address;
     memset(&address, 0, sizeof(address));
     address.sll_family = AF_PACKET;
-    address.sll_protocol = htons(0x88b7);
+    address.sll_protocol = htons((unsigned short) ethertype);
     address.sll_ifindex = ifindex;
     if (bind(fd, (struct sockaddr *) &address, sizeof(address))) {
         int error = -errno;
@@ -2342,7 +2346,7 @@ static int join_watch_packets(const char *ifname, int seconds)
         ssize_t got = recv(fd, frame, sizeof(frame), 0);
         if (got <= 14) continue;
         ++frames;
-        printf("join: frame 0x88b7 (%zd B):", got);
+        printf("join: frame 0x%04x (%zd B):", ethertype, got);
         for (ssize_t i = 14; i < got && i < 14 + 48; ++i) printf(" %02x", frame[i]);
         printf("%s\n", got > 14 + 48 ? " …" : "");
         fflush(stdout);
@@ -2352,7 +2356,7 @@ static int join_watch_packets(const char *ifname, int seconds)
 }
 
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
-              unsigned freq, int seconds, int plain)
+              unsigned freq, int seconds, int plain, const uint8_t *pmk)
 {
     if (!ssid || !*ssid || strlen(ssid) > 32) return -EINVAL;
     int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
@@ -2369,13 +2373,13 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     uint8_t host[6];
     memcpy(host, bssid, 6);
     int overNl = 1, sawAck = 0;
-    int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain);
+    int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain, pmk);
     if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
     if (error == -EOPNOTSUPP && !sawAck) {
         printf("join: percorso netlink rifiutato (il wiphy non espone la feature), uso quello "
                "classico\n");
         overNl = 0;
-        error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain);
+        error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain, pmk);
         if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
     }
     if (error == -ECONNREFUSED) {           /* the reason was already printed with its status */
@@ -2398,7 +2402,7 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
            error0 ? strerror(-error0) : "ok", error1 ? strerror(-error1) : "ok");
     fflush(stdout);
     if (!overNl) {
-        int frames = join_watch_packets(ifname, seconds);
+        int frames = join_watch_packets(ifname, pmk ? 0x888e : 0x88b7, seconds);
         printf("join: %d frame LDN in %d s (percorso classico)\n", frames, seconds);
         close(fd);
         return frames > 0 ? 0 : -ENODATA;
