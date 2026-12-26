@@ -9,6 +9,7 @@ i due non si toccano.
 | [`linux.md`](linux.md) | come entrare in una stanza LDN da un PC Linux: tabella dei driver, proprietario unico della radio, lettura dell'output di `join` |
 | [`windows.md`](windows.md) | come tenere Windows sul portatile e avere comunque Linux per la radio (dual boot, live USB, VM con dongle USB) |
 | [`detect.ps1`](detect.ps1) | da eseguire su Windows: dice la scheda Wi-Fi e quindi se serve un dongle |
+| [`windows-native.md`](windows-native.md) | LDN su Windows senza Linux: perché `nl80211` non si porta, come funziona `ldnd` (LKL + WinUSB) e il suo protocollo v7 su named pipe |
 | [`detect.sh`](detect.sh) | da eseguire su Linux (o su una live USB): la stessa risposta, con il driver in uso |
 
 ## Perché è una directory separata
