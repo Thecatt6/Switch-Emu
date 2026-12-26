@@ -15,6 +15,20 @@ i due non si toccano.
 | [`phone-pc-bridge.md`](phone-pc-bridge.md) | radio sul PC, emulatore sul telefono, cavo USB e `adb reverse`: il piano senza comprare nulla, con i due pezzi che mancano |
 | [`detect.sh`](detect.sh) | da eseguire su Linux (o su una live USB): la stessa risposta, con il driver in uso |
 
+## Le macchine in gioco
+
+| macchina | scheda | driver Linux | verdetto |
+|---|---|---|---|
+| **IdeaPad Flex 5 14ABR8** (82XX, AMD Barcelo) | MediaTek **MT7921** (PCI `14c3:7961`, M.2 Wi-Fi 6) | `mt7921e` → `mt76` (mac80211) | ✅ **è questa la macchina da usare**; serve kernel ≥ 5.12 e il firmware MediaTek |
+| Lenovo Yoga 920 13IKB (80Y7) | Atheros/Qualcomm **QCA6174** nelle unità recensite; alcune configurazioni hanno Intel 8265 | `ath10k_pci` (fullmac) oppure `iwlwifi` | ❌ nel caso QCA6174: quattro fasi nel firmware, come il telefono |
+
+L'MT7921 è stato visto in esercizio con `driver: mt7921e` su un probe Linux della stessa macchina
+(HW probe `d11250217c`, kernel 6.5). Il Yoga 920 è una scommessa: se monta QCA6174 è inutile, se
+monta 8265 è ottimo — ma l'IdeaPad lo batte senza discussioni.
+
+Nota firmware: su Debian/antiX il firmware MediaTek sta in `firmware-misc-nonfree`; se manca,
+`dmesg` dirà `Direct firmware load for mediatek/WIFI_MT7921... failed`.
+
 ## Perché è una directory separata
 
 Perché il percorso PC nasce da una conclusione sul percorso Android: il telefono rifiuta il
