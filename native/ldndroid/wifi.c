@@ -1904,8 +1904,15 @@ static int assoc_connect(int fd, int family, int ifindex, const uint8_t bssid[6]
      * userspace, which is what wpa_supplicant does on this kind of driver. */
     if (passphrase && *passphrase)
         put_attr_buf(attrs, &offset, NL80211_ATTR_PMK, passphrase, strlen(passphrase));
-    else
+    else {
         printf("assoc: nessuna PSK all'offload: chiedo la sola associazione\n");
+        /* EAPOL does not go to packet sockets: cfg80211 delivers 0x888e only to the owner of the
+         * control port. Registering it makes the frames arrive here as CONTROL_PORT_FRAME events,
+         * with SOCKET_OWNER keeping the connection tied to this netlink socket. */
+        put_attr_flag(attrs, &offset, NL80211_ATTR_CONTROL_PORT);
+        put_attr_buf(attrs, &offset, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\x8e\x88", 2);
+        put_attr_flag(attrs, &offset, NL80211_ATTR_SOCKET_OWNER);
+    }
 
     struct {
         struct nlmsghdr nh;
@@ -1940,6 +1947,55 @@ static int assoc_connect(int fd, int family, int ifindex, const uint8_t bssid[6]
         }
     }
     return -ETIMEDOUT;
+}
+
+/* CONTROL_PORT_FRAME events on the netlink socket we used for the connect. An EAPOL-Key 1/4 here
+ * means the 4-way can be finished in userspace, which is the only option on this driver. */
+static int control_port_watch(int fd, int seconds, int *seen)
+{
+    *seen = 0;
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type != NLMSG_ERROR && nh->nlmsg_type < 16) continue; /* not genl */
+            const struct genlmsghdr *gh = NLMSG_DATA(nh);
+            if (gh->cmd != NL80211_CMD_CONTROL_PORT_FRAME) continue;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            const uint8_t *frame = NULL;
+            size_t frameLength = 0;
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length)) {
+                if (attr_type(a) == NL80211_ATTR_FRAME) {
+                    frame = attr_payload(a);
+                    frameLength = (size_t) (a->nla_len - NLA_HDRLEN);
+                }
+            }
+            if (!frame) continue;
+            ++*seen;
+            /* the frame is ethernet-shaped: 6+6+2 header, then EAPOL */
+            const uint8_t *eapol = frameLength > 14 ? frame + 14 : frame;
+            size_t eapolLength = frameLength > 14 ? frameLength - 14 : frameLength;
+            if (eapolLength >= 7 && eapol[1] == 3) {
+                unsigned info = (unsigned) (eapol[5] << 8) | eapol[6];
+                printf("eapol: EAPOL-Key %s%s%s frame %zu B (key info 0x%04x)\n",
+                       (info & 0x0080) ? "1/4 " : (info & 0x0100) ? "3/4 " : "",
+                       (info & 0x0008) ? "MIC " : "", (info & 0x2000) ? "SECURE " : "",
+                       frameLength, info);
+            } else {
+                printf("eapol: frame tipo %u, %zu B\n",
+                       eapolLength > 1 ? eapol[1] : 0, frameLength);
+            }
+            fflush(stdout);
+        }
+    }
+    return *seen;
 }
 
 int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, const char *passphrase,
@@ -1990,6 +2046,14 @@ int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, con
     fflush(stdout);
 
     int error = assoc_connect(fd, family, ifindex, bssid, freq, ssid, passphrase, 20);
+    if (!error && (!passphrase || !*passphrase)) {
+        printf("assoc: associazione fatta; ascolto la control port per l'EAPOL\n");
+        int seen = 0;
+        control_port_watch(fd, 10, &seen);
+        close(fd);
+        printf("assoc: %d frame EAPOL sulla control port\n", seen);
+        return seen ? 0 : -ENODATA;
+    }
     close(fd);
     if (!error) {
         printf("assoc: CONNECT riuscito: associazione e 4-way completati, la passphrase e' giusta\n");
