@@ -2355,6 +2355,88 @@ static int join_watch_packets(const char *ifname, unsigned ethertype, int second
     return frames;
 }
 
+/* A refused connect leaves one account we have not read yet: the driver's own. qcacld logs the
+ * reason of the failure and cfg80211 logs the status it forwards, both with the useful words
+ * (wlan/hdd/sme/cfg80211). /dev/kmsg is readable by root and each open descriptor has its own
+ * position, so nothing is stolen from another reader; the oldest messages are dropped by keeping
+ * a rolling window of the tail. Best effort: without root it simply says so. */
+static int contains_ci(const char *haystack, const char *needle)
+{
+    size_t length = strlen(needle);
+    for (; *haystack; ++haystack) {
+        size_t i = 0;
+        while (i < length && haystack[i]) {
+            char a = haystack[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char) (a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char) (b - 'A' + 'a');
+            if (a != b) break;
+            ++i;
+        }
+        if (i == length) return 1;
+    }
+    return 0;
+}
+
+static void join_dump_kernel_log(void)
+{
+    int fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        printf("join: log del kernel non leggibile (%s)\n", strerror(errno));
+        return;
+    }
+    static char window[65536];
+    static char chunk[16384];
+    size_t kept = 0;
+    ssize_t got;
+    while ((got = read(fd, chunk, sizeof(chunk))) > 0) {
+        size_t length = (size_t) got;
+        if (kept + length > sizeof(window)) {
+            size_t drop = kept + length - sizeof(window);
+            memmove(window, window + drop, kept - drop);
+            kept -= drop;
+        }
+        memcpy(window + kept, chunk, length);
+        kept += length;
+    }
+    close(fd);
+    static const char *keys[] = {"wlan", "qcacld", "cfg80211", "hdd_", "sme_", "wifi"};
+    static char last[20][256];
+    int count = 0;
+    char *line = window, *end = window + kept;
+    while (line < end) {
+        char *newline = memchr(line, '\n', (size_t) (end - line));
+        char *stop = newline ? newline : end;
+        *stop = 0;
+        int interesting = 0;
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]) && !interesting; ++i)
+            interesting = contains_ci(line, keys[i]);
+        if (interesting) {
+            /* kernel records read "<pri>,<seq>,<ts>,[<flags>;]<message>": show the message */
+            const char *text = line;
+            const char *semicolon = strchr(line, ';');
+            if (semicolon) text = semicolon + 1;
+            else {
+                const char *p = line;
+                for (int comma = 0; *p && comma < 3; ++p)
+                    if (*p == ',') ++comma;
+                if (*p) text = p;
+            }
+            snprintf(last[count % 20], sizeof(last[0]), "%.200s", text);
+            ++count;
+        }
+        if (!newline) break;
+        line = newline + 1;
+    }
+    if (!count) {
+        printf("join: nel log del kernel nessuna riga di wlan/qcacld/cfg80211\n");
+        return;
+    }
+    int shown = count < 20 ? count : 20;
+    printf("join: ultime %d righe del kernel su wlan/qcacld:\n", shown);
+    for (int i = 0; i < shown; ++i)
+        printf("  | %s\n", last[(count - shown + i) % 20]);
+}
+
 /* The two wiphy flags that decide, before a single line of driver code runs, which CONNECT shape
  * cfg80211 is even willing to build: ATTR_PMK exists only for a driver that offloads the 4-way
  * handshake, and the netlink control port only for a driver that implements tx_control_port.
@@ -2381,24 +2463,32 @@ static int nl_get_ext_features(int fd, int family, int ifindex, uint8_t *out, in
     request.gh.version = 1;
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
     static char buffer[8192];
-    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-    if (got <= 0) return -EIO;
-    int remaining = (int) got;
-    for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
-         nh = NLMSG_NEXT(nh, remaining)) {
-        if (nh->nlmsg_type == NLMSG_ERROR) {
-            const struct nlmsgerr *err = NLMSG_DATA(nh);
-            return err->error ? err->error : -ENOENT;
-        }
-        int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
-        for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN +
-                NLMSG_ALIGN(sizeof(struct genlmsghdr)));
-             attr_ok(a, length); a = attr_next(a, &length)) {
-            if (attr_type(a) != NL80211_ATTR_EXT_FEATURES) continue;
-            int len = (int) (a->nla_len - NLA_HDRLEN);
-            if (len > max) len = max;
-            memcpy(out, attr_payload(a), (size_t) len);
-            return len;
+    /* This socket is also joined to the mlme multicast group, so datagrams of unrelated events
+     * arrive here too: only a message of our own family is the answer, everything else is skipped
+     * instead of being read as the end of the reply. */
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) return -EIO;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                if (!err->error) continue;            /* ACK: the reply may still be coming */
+                return err->error;
+            }
+            if ((int) nh->nlmsg_type != family) continue;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length)) {
+                if (attr_type(a) != NL80211_ATTR_EXT_FEATURES) continue;
+                int len = (int) (a->nla_len - NLA_HDRLEN);
+                if (len > max) len = max;
+                memcpy(out, attr_payload(a), (size_t) len);
+                return len;
+            }
+            return -ENOENT;                            /* the wiphy simply advertises none */
         }
     }
     return -ENOENT;
@@ -2465,14 +2555,18 @@ static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct Joi
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return 0;
     static char buffer[131072];
     int found = 0;
-    for (;;) {
+    /* Same trap as the wiphy probe: an unrelated multicast event can land in the middle of the
+     * dump. Only NLMSG_DONE ends it; foreign messages are skipped, and the attempt cap keeps a
+     * lost dump from hanging the join. */
+    for (int attempt = 0; attempt < 64; ++attempt) {
         ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-        if (got <= 0) break;
+        if (got <= 0) return found;
         int remaining = (int) got;
         struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
         for (; NLMSG_OK(nh, (unsigned) remaining); nh = NLMSG_NEXT(nh, remaining)) {
             if (nh->nlmsg_type == NLMSG_DONE) return found;
             if (nh->nlmsg_type == NLMSG_ERROR) return found;
+            if ((int) nh->nlmsg_type != family) continue;
             int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
             for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
                     NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
@@ -2515,7 +2609,6 @@ static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct Joi
                 found = 1;
             }
         }
-        if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return found;
     }
     return found;
 }
@@ -2556,15 +2649,21 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
         pmk = NULL;
     }
 
-    /* Put the room in the scan cache with its real SSID before asking to associate. */
-    int scanError = nl_trigger_scan_for(fd, family, ifindex, ssid, freq);
-    if (scanError && scanError != -EBUSY)
-        printf("join: TRIGGER_SCAN %s\n", strerror(-scanError));
+    /* Put the room in the scan cache with its real SSID before asking to associate. The radio has
+     * one scan engine, so a scan started by the system answers EBUSY: wait for it, not for us. */
+    int scanError = 0;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        scanError = nl_trigger_scan_for(fd, family, ifindex, ssid, freq);
+        if (scanError != -EBUSY) break;
+        usleep(500 * 1000);
+    }
+    printf("join: scan diretta di %s su %u MHz: %s\n", ssid, freq ? freq : 0,
+           scanError ? strerror(-scanError) : "avviata");
     struct JoinBss bss;
     memset(&bss, 0, sizeof(bss));
     int cached = 0;
-    for (int attempt = 0; attempt < 8 && !cached; ++attempt) {
-        usleep(400000);          /* the scan runs on another thread: poll the cache */
+    for (int attempt = 0; attempt < 10 && !cached; ++attempt) {
+        usleep(400 * 1000);      /* the scan runs on another thread: poll the cache */
         cached = nl_scan_lookup(fd, family, bssid, &bss);
     }
     if (cached) {
@@ -2573,6 +2672,16 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
         if (!freq) freq = bss.freq;
         if (strcmp(bss.ssid, ssid))
             printf("join: cache: la stanza e' in cache con un SSID diverso da quello richiesto\n");
+        /* The beacon is the authority on whether the BSS is protected: an association whose
+         * security does not match it can be refused by a fullmac before anything else matters,
+         * which is what --plain looked like. Align the shape with the cache instead of arguing. */
+        if (bss.privacy && plain) {
+            printf("join: cache: la BSS e' protetta, --plain non c'entra: associo con RSN\n");
+            plain = 0;
+        } else if (!bss.privacy && !plain) {
+            printf("join: cache: la BSS e' aperta, associo senza RSN\n");
+            plain = 1;
+        }
     } else {
         printf("join: cache: BSS assente dopo la scan diretta (provo lo stesso)\n");
     }
@@ -2592,12 +2701,14 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
         if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
     }
     if (error == -ECONNREFUSED) {           /* the reason was already printed with its status */
+        join_dump_kernel_log();
         close(fd);
         return error;
     }
     if (error) {
         printf("join: nessun evento CONNECT con esito (%s)%s\n", strerror(-error),
                sawAck ? " — l'ACK e' arrivato, l'evento no" : "");
+        join_dump_kernel_log();
         close(fd);
         return error;
     }
