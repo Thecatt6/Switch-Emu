@@ -56,7 +56,7 @@ static const void *attr_payload(const struct nlattr *a) { return (const char *) 
 #define NL_MCAST_GRP_NAME 1
 #define NL_MCAST_GRP_ID 2
 
-static int nl_join_mlme_group(int fd)
+static int nl_join_group(int fd, const char *wanted)
 {
     struct {
         struct nlmsghdr nh;
@@ -101,7 +101,7 @@ static int nl_join_mlme_group(int fd)
                     else if (attr_type(e) == NL_MCAST_GRP_ID && e->nla_len >= NLA_HDRLEN + 4)
                         memcpy(&groupId, attr_payload(e), 4);
                 }
-                if (!name || !groupId || strcmp(name, "mlme")) continue;
+                if (!name || !groupId || strcmp(name, wanted)) continue;
                 if (setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &groupId,
                                sizeof(groupId)) < 0)
                     return -errno;
@@ -118,7 +118,11 @@ static int nl_open(void)
     if (fd < 0) return -errno;
     struct timeval tv = {4, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    nl_join_mlme_group(fd);      /* best effort: without it connect results are invisible */
+    /* Both best effort. Without "mlme" the connect result is invisible (it is multicast);
+     * without "scan" the end of a scan is invisible, so a scan that the system aborted looks
+     * exactly like one that found nothing. */
+    nl_join_group(fd, "mlme");
+    nl_join_group(fd, "scan");
     return fd;
 }
 
@@ -2398,7 +2402,13 @@ static void join_dump_kernel_log(void)
         memcpy(window + kept, chunk, length);
         kept += length;
     }
+    int readError = got < 0 ? errno : 0;
     close(fd);
+    if (!kept) {
+        printf("join: log del kernel vuoto (%s)\n",
+               readError ? strerror(readError) : "nessuna riga disponibile");
+        return;
+    }
     static const char *keys[] = {"wlan", "qcacld", "cfg80211", "hdd_", "sme_", "wifi"};
     static char last[20][256];
     int count = 0;
@@ -2462,7 +2472,7 @@ static int nl_get_ext_features(int fd, int family, int ifindex, uint8_t *out, in
     request.gh.cmd = NL80211_CMD_GET_WIPHY;
     request.gh.version = 1;
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
-    static char buffer[8192];
+    static char buffer[131072];   /* GET_WIPHY is one big message: 8 KB truncates it */
     /* This socket is also joined to the mlme multicast group, so datagrams of unrelated events
      * arrive here too: only a message of our own family is the answer, everything else is skipped
      * instead of being read as the end of the reply. */
@@ -2554,18 +2564,22 @@ static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct Joi
     request.gh.version = 1;
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return 0;
     static char buffer[131072];
-    int found = 0;
+    int found = 0, seenBss = 0, printed = 0, dumpError = 0;
     /* Same trap as the wiphy probe: an unrelated multicast event can land in the middle of the
      * dump. Only NLMSG_DONE ends it; foreign messages are skipped, and the attempt cap keeps a
      * lost dump from hanging the join. */
     for (int attempt = 0; attempt < 64; ++attempt) {
         ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-        if (got <= 0) return found;
+        if (got <= 0) break;
         int remaining = (int) got;
         struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
         for (; NLMSG_OK(nh, (unsigned) remaining); nh = NLMSG_NEXT(nh, remaining)) {
-            if (nh->nlmsg_type == NLMSG_DONE) return found;
-            if (nh->nlmsg_type == NLMSG_ERROR) return found;
+            if (nh->nlmsg_type == NLMSG_DONE) goto done;
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                dumpError = err->error;
+                goto done;
+            }
             if ((int) nh->nlmsg_type != family) continue;
             int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
             for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
@@ -2596,21 +2610,59 @@ static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct Joi
                         break;
                     }
                 }
-                if (!freq || !seen || memcmp(seen, bssid, 6)) continue;
-                memset(out, 0, sizeof(*out));
-                out->freq = freq;
-                out->privacy = (int) ((capability >> 4) & 1);
+                if (!freq || !seen) continue;
+                char ssid[33] = "";
                 if (ies && iesLength >= 2 && ies[0] == 0 && ies[1] <= 32) {
                     size_t len = ies[1];
                     if (2 + len > iesLength) len = iesLength - 2;
-                    memcpy(out->ssid, ies + 2, len);
-                    out->ssid[len] = 0;
+                    memcpy(ssid, ies + 2, len);
+                    ssid[len] = 0;
                 }
+                ++seenBss;
+                if (printed < 6) {         /* a short sample: is the room in there at all? */
+                    printf("join: dump: %02x%02x%02x%02x%02x%02x %u MHz privacy=%d ssid=\"%s\"\n",
+                           seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], freq,
+                           (int) ((capability >> 4) & 1), ssid);
+                    ++printed;
+                }
+                if (memcmp(seen, bssid, 6)) continue;
+                memset(out, 0, sizeof(*out));
+                out->freq = freq;
+                out->privacy = (int) ((capability >> 4) & 1);
+                snprintf(out->ssid, sizeof(out->ssid), "%s", ssid);
                 found = 1;
             }
         }
     }
+done:
+    if (dumpError)
+        printf("join: dump: errore %s\n", strerror(dumpError < 0 ? -dumpError : dumpError));
+    else if (!seenBss && !found)
+        printf("join: dump: la cache di scansione e' vuota\n");
     return found;
+}
+
+/* The end of a scan is an event, and it says more than the absence of results: NEW_SCAN_RESULTS
+ * means the cache was written, SCAN_ABORTED means the radio took the scan back (the system owns
+ * the scan scheduler on Android) and no amount of polling will find anything. */
+static int join_wait_scan(int fd, int family, int seconds)
+{
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+             NLMSG_OK(nh, (unsigned) remaining); nh = NLMSG_NEXT(nh, remaining)) {
+            if ((int) nh->nlmsg_type != family) continue;
+            const struct genlmsghdr *gh = NLMSG_DATA(nh);
+            if (gh->cmd == NL80211_CMD_NEW_SCAN_RESULTS) return 1;
+            if (gh->cmd == NL80211_CMD_SCAN_ABORTED) return 0;
+        }
+    }
+    return -1;
 }
 
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
@@ -2659,6 +2711,16 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     }
     printf("join: scan diretta di %s su %u MHz: %s\n", ssid, freq ? freq : 0,
            scanError ? strerror(-scanError) : "avviata");
+    if (!scanError) {
+        int scanEvent = join_wait_scan(fd, family, 8);
+        if (scanEvent == 1)
+            printf("join: scan: completata (NEW_SCAN_RESULTS)\n");
+        else if (scanEvent == 0)
+            printf("join: scan: ABORTITA dal sistema (SCAN_ABORTED): la radio non lascia scandire "
+                   "a noi, la cache resta com'era\n");
+        else
+            printf("join: scan: nessun evento di fine in 8 s\n");
+    }
     struct JoinBss bss;
     memset(&bss, 0, sizeof(bss));
     int cached = 0;
