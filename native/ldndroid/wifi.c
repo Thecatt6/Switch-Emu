@@ -1887,9 +1887,14 @@ static int assoc_connect(int fd, int family, int ifindex, const uint8_t bssid[6]
     put_attr_u32(attrs, &offset, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
     put_attr_u32(attrs, &offset, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
     put_attr_u32(attrs, &offset, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
-    /* the passphrase travels in NL80211_ATTR_PMK: for CMD_CONNECT that attribute is the PSK
-     * used by a driver that offloads the 4-way (NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK) */
-    put_attr_buf(attrs, &offset, NL80211_ATTR_PMK, passphrase, strlen(passphrase));
+    /* The passphrase would travel in NL80211_ATTR_PMK, but cfg80211 accepts it only from a driver
+     * that advertises NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK; qcacld does not, and answers
+     * -EINVAL. With no passphrase we ask for the association alone and the 4-way stays in
+     * userspace, which is what wpa_supplicant does on this kind of driver. */
+    if (passphrase && *passphrase)
+        put_attr_buf(attrs, &offset, NL80211_ATTR_PMK, passphrase, strlen(passphrase));
+    else
+        printf("assoc: nessuna PSK all'offload: chiedo la sola associazione\n");
 
     struct {
         struct nlmsghdr nh;
@@ -1930,7 +1935,7 @@ int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, con
                int scanSeconds, unsigned freqHint)
 {
     if (!ssid || strlen(ssid) < 1 || strlen(ssid) > 32) return -EINVAL;
-    if (!passphrase || strlen(passphrase) < 8 || strlen(passphrase) > 63) return -EINVAL;
+    if (passphrase && *passphrase && (strlen(passphrase) < 8 || strlen(passphrase) > 63)) return -EINVAL;
     int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
     if (!ifindex) return -ENODEV;
     int fd = nl_open();
@@ -1984,4 +1989,56 @@ int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, con
         printf("assoc: il driver rifiuta l'offload del 4-way con una PSK in chiaro: da qui serve "
                "il 4-way in userspace (EAPOL + NEW_KEY), non CMD_CONNECT\n");
     return error;
+}
+
+/* The 4-way handshake after a PSK-less connect: if the driver delivers EAPOL-Key frames to a
+ * packet socket we can run it ourselves, which is the only path left on a driver without
+ * NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK. One datagram proves it either way. */
+#include <netinet/in.h>
+
+int wifi_eapol_watch(const char *ifname, int seconds)
+{
+    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(0x888e));
+    if (fd < 0) return -errno;
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(0x888e);
+    address.sll_ifindex = ifindex;
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address))) {
+        int error = -errno;
+        close(fd);
+        return error;
+    }
+    printf("eapol: in ascolto dei frame 0x888e su %s per %d s\n", ifname ? ifname : "wlan0", seconds);
+    fflush(stdout);
+    int seen = 0;
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        uint8_t frame[2048];
+        ssize_t got = recv(fd, frame, sizeof(frame), 0);
+        if (got < 14 + 4) continue;
+        const uint8_t *eapol = frame + 14;              /* SOCK_RAW keeps the ethernet header */
+        unsigned type = eapol[1];
+        unsigned length = (unsigned) (eapol[2] << 8) | eapol[3];
+        ++seen;
+        if (type == 3 && got >= 14 + 4 + 95) {          /* EAPOL-Key */
+            unsigned info = (unsigned) (eapol[5] << 8) | eapol[6];
+            printf("eapol: EAPOL-Key %s%s%s%s len=%u (frame %zd B)\n",
+                   (info & 0x0080) ? "1/4 " : (info & 0x0100) ? "3/4 " : "",
+                   (info & 0x0008) ? "MIC " : "", (info & 0x0040) ? "INSTALL " : "",
+                   (info & 0x2000) ? "SECURE " : "", length, got);
+        } else {
+            printf("eapol: tipo %u len=%u (frame %zd B)\n", type, length, got);
+        }
+        fflush(stdout);
+    }
+    close(fd);
+    if (!seen)
+        printf("eapol: nessun frame: il driver non consegna il 4-way a userspace con questa "
+               "associazione\n");
+    return seen ? 0 : -ENODATA;
 }

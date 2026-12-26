@@ -562,7 +562,11 @@ int main(int argc, char **argv)
             }
             if (!strcmp(argv[i], "--freq") && i + 1 < argc) freqHint = (unsigned) atoi(argv[i + 1]);
         }
-        int result = wifi_assoc(ifname, mac, argv[3], argv[4], seconds, freqHint);
+        /* a passphrase of "-" asks for the association alone and then watches for EAPOL, which
+         * tells us whether the 4-way can be run from here */
+        const char *passphrase = strcmp(argv[4], "-") ? argv[4] : "";
+        int result = wifi_assoc(ifname, mac, argv[3], passphrase, seconds, freqHint);
+        if (!result && !*passphrase) wifi_eapol_watch(ifname, 8);
         if (!result)
             printf("assoc: ora serve un indirizzo: ip addr add 169.254.15.2/16 dev %s && "
                    "ping -c 2 169.254.15.1\n", ifname);
