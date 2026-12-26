@@ -10,6 +10,7 @@ i due non si toccano.
 | [`windows.md`](windows.md) | come tenere Windows sul portatile e avere comunque Linux per la radio (dual boot, live USB, VM con dongle USB) |
 | [`detect.ps1`](detect.ps1) | da eseguire su Windows: dice la scheda Wi-Fi e quindi se serve un dongle |
 | [`windows-native.md`](windows-native.md) | LDN su Windows senza Linux: perché `nl80211` non si porta, come funziona `ldnd` (LKL + WinUSB) e il suo protocollo v7 su named pipe |
+| [`mgba-linux.md`](mgba-linux.md) | mGBA su Windows è previsto dal fork: il collo di bottiglia è la radio. La via gratis è tutta Linux, con la seam seriale da completare |
 | [`phone-pc-bridge.md`](phone-pc-bridge.md) | radio sul PC, emulatore sul telefono, cavo USB e `adb reverse`: il piano senza comprare nulla, con i due pezzi che mancano |
 | [`detect.sh`](detect.sh) | da eseguire su Linux (o su una live USB): la stessa risposta, con il driver in uso |
 
