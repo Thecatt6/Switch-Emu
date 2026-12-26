@@ -2159,10 +2159,9 @@ static const uint8_t kRsnElement[] = {
 
 /* CONNECT for a room: RSN IE + PRIVACY + control port on the LDN ethertype. Two variants,
  * because CONTROL_PORT_OVER_NL80211 is answered with EOPNOTSUPP unless the wiphy advertises
- * NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211 and implements tx_control_port; without it the
- * control port still exists on the legacy path, where the frames go through the netdev. */
-static int join_connect(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
-                        const char *ssid, int overNl)
+ * NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211 and implements tx_control_port. */
+static int join_send(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
+                     const char *ssid, int overNl)
 {
     uint8_t attrs[640];
     size_t off = 0;
@@ -2194,29 +2193,15 @@ static int join_connect(int fd, int family, int ifindex, const uint8_t bssid[6],
     request.gh.cmd = NL80211_CMD_CONNECT;
     request.gh.version = 1;
     if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
-
-    for (int waited = 0; waited < 15; ++waited) {
-        struct pollfd pfd = {fd, POLLIN, 0};
-        if (poll(&pfd, 1, 1000) <= 0) continue;
-        static char buffer[8192];
-        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-        if (got <= 0) continue;
-        int remaining = (int) got;
-        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
-             nh = NLMSG_NEXT(nh, remaining)) {
-            if (nh->nlmsg_type != NLMSG_ERROR) continue;
-            const struct nlmsgerr *err = NLMSG_DATA(nh);
-            return err->error < 0 ? err->error : 0;
-        }
-    }
-    return -ETIMEDOUT;
+    return 0;
 }
 
-/* The ACK of CONNECT only means "request queued": the result of association arrives later as an
- * NL80211_CMD_CONNECT event carrying STATUS_CODE. Installing a key before that event is answered
- * with ENOLINK, because cfg80211 does not have a current BSS yet. */
-static int join_wait_connected(int fd, int seconds, uint8_t host[6])
+/* One read loop for the whole outcome: the ACK only says "request queued", the verdict is the
+ * NL80211_CMD_CONNECT event with STATUS_CODE that follows it — often inside the same datagram,
+ * so nothing may be discarded. */
+static int join_wait_result(int fd, int family, int seconds, uint8_t host[6], int *sawAck)
 {
+    *sawAck = 0;
     for (int waited = 0; waited < seconds; ++waited) {
         struct pollfd pfd = {fd, POLLIN, 0};
         if (poll(&pfd, 1, 1000) <= 0) continue;
@@ -2226,23 +2211,30 @@ static int join_wait_connected(int fd, int seconds, uint8_t host[6])
         int remaining = (int) got;
         for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
              nh = NLMSG_NEXT(nh, remaining)) {
-            if (nh->nlmsg_type == NLMSG_ERROR || (int) nh->nlmsg_type < 16) continue;
+            if (nh->nlmsg_type == NLMSG_ERROR) {
+                const struct nlmsgerr *err = NLMSG_DATA(nh);
+                if (err->error) {
+                    int code = err->error < 0 ? err->error : -err->error;
+                    return code;
+                }
+                *sawAck = 1;                     /* queued: keep waiting for the event */
+                continue;
+            }
+            if ((int) nh->nlmsg_type != family) continue;
             const struct genlmsghdr *gh = NLMSG_DATA(nh);
             if (gh->cmd != NL80211_CMD_CONNECT) continue;
             int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
             unsigned status = 0;
-            const uint8_t *mac = NULL;
             for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
                     NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
                  attr_ok(a, length); a = attr_next(a, &length)) {
                 if (attr_type(a) == NL80211_ATTR_STATUS_CODE && a->nla_len >= NLA_HDRLEN + 2)
                     memcpy(&status, attr_payload(a), 2);
                 else if (attr_type(a) == NL80211_ATTR_MAC && a->nla_len >= NLA_HDRLEN + 6)
-                    mac = attr_payload(a);
+                    memcpy(host, attr_payload(a), 6);
             }
-            if (mac) memcpy(host, mac, 6);
             if (status) {
-                printf("join: la stanza ha rifiutato l'associazione (status %u)\n", status);
+                printf("join: associazione rifiutata dalla stanza (status %u)\n", status);
                 return -ECONNREFUSED;
             }
             return 0;
@@ -2301,24 +2293,21 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     }
     iface_flags(ifname, IFF_UP, 0);
 
-    int error = join_connect(fd, family, ifindex, bssid, freq, ssid, 1);
-    int overNl = 1;
-    if (error == -EOPNOTSUPP) {
-        printf("join: percorso netlink rifiutato (il wiphy non espone la feature), uso quello "
-               "classico\n");
-        error = join_connect(fd, family, ifindex, bssid, freq, ssid, 0);
-        overNl = 0;
-    }
-    if (error) {
-        printf("join: CONNECT rifiutato (%s)\n", strerror(-error));
-        close(fd);
-        return error;
-    }
     uint8_t host[6];
     memcpy(host, bssid, 6);
-    error = join_wait_connected(fd, 15, host);
+    int overNl = 1, sawAck = 0;
+    int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl);
+    if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
+    if (error == -EOPNOTSUPP && !sawAck) {
+        printf("join: percorso netlink rifiutato (il wiphy non espone la feature), uso quello "
+               "classico\n");
+        overNl = 0;
+        error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl);
+        if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
+    }
     if (error) {
-        printf("join: nessun evento CONNECT con esito (%s)\n", strerror(-error));
+        printf("join: nessun evento CONNECT con esito (%s)%s\n", strerror(-error),
+               sawAck ? " — l'ACK e' arrivato, l'evento no" : "");
         close(fd);
         return error;
     }
