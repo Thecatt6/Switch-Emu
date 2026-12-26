@@ -1231,6 +1231,9 @@ struct SeenAp {
     int channel;
     int security;
     unsigned beacons;
+    int cipher;   /* first group cipher suite of the RSN IE, 0 when absent */
+    int akm;      /* first AKM suite: 2 = PSK, 8 = SAE, 18 = OWE */
+    int pmf;      /* RSN capabilities: MFPC/MFPR bits */
 };
 
 static struct SeenAp sAps[MAX_SEEN_APS];
@@ -1248,7 +1251,8 @@ static void note_beacon(const uint8_t *dot11, ssize_t length)
     sBeaconSeen = 1;
     sBeaconChannel = sAdvChannel;
     int privacy = (dot11[34] | dot11[35] << 8) & 0x0010; /* capability: privacy bit */
-    int rsn = 0, wpa = 0, sae = 0;
+    int rsn = 0, wpa = 0, sae = 0, rsnDetail = 0;
+    int cipher = 0, akm = 0, pmf = 0;
     char ssid[65] = "";
     const uint8_t *ies = dot11 + 36;
     ssize_t left = length - 36;
@@ -1265,6 +1269,7 @@ static void note_beacon(const uint8_t *dot11, ssize_t length)
                 if (ies[2 + i] == 0x00 && ies[3 + i] == 0x0f && ies[4 + i] == 0xac &&
                     ies[5 + i] == 0x08)
                     sae = 1;
+            rsnDetail = 1;
         } else if (id == 221 && size >= 4 && ies[2] == 0x00 && ies[3] == 0x50 &&
                    ies[4] == 0xf2 && ies[5] == 0x01) {
             wpa = 1;
@@ -1273,6 +1278,34 @@ static void note_beacon(const uint8_t *dot11, ssize_t length)
         left -= size + 2;
     }
     int security = sae ? SEC_WPA3 : rsn ? SEC_WPA2 : wpa ? SEC_WPA : privacy ? SEC_WPA2 : SEC_OPEN;
+    /* RSN IE layout: version(2) group cipher(4) pairwise count(2) + 4n AKM count(2) + 4n
+     * capabilities(2). Kept minimal: the last byte of each suite id is enough to name it. */
+    if (rsnDetail) {
+        const uint8_t *ie = NULL;
+        unsigned ieSize = 0;
+        const uint8_t *scan = dot11 + 36;
+        ssize_t remain = length - 36;
+        while (remain >= 2) {
+            unsigned id2 = scan[0], size2 = scan[1];
+            if ((ssize_t) (size2 + 2) > remain) break;
+            if (id2 == 48) {
+                ie = scan + 2;
+                ieSize = size2;
+                break;
+            }
+            scan += size2 + 2;
+            remain -= size2 + 2;
+        }
+        if (ie && ieSize >= 8) {
+            unsigned pairwise = (ie[6] | ie[7] << 8) & 0xff;
+            cipher = ie[5];
+            unsigned offset = 8 + 4 * pairwise;
+            if (ieSize >= offset + 2) {
+                unsigned akms = (ie[offset] | ie[offset + 1] << 8) & 0xff;
+                if (akms && ieSize >= offset + 6) akm = ie[offset + 5];
+            }
+        }
+    }
     /* one entry per BSSID: beacons repeat ten times a second */
     for (int i = 0; i < sApCount; ++i) {
         if (!memcmp(sAps[i].bssid, dot11 + 16, 6)) {
@@ -1287,6 +1320,9 @@ static void note_beacon(const uint8_t *dot11, ssize_t length)
     ap->channel = sAdvChannel;
     ap->security = security;
     ap->beacons = 1;
+    ap->cipher = cipher;
+    ap->akm = akm;
+    ap->pmf = pmf;
 }
 
 static const char *security_name(int security)
@@ -1357,6 +1393,9 @@ static void sniff_report(void)
         /* the room's own AP carries the BSSID of the advertisements: mark it, so a client knows
          * exactly which SSID/channel/security to aim at */
         int isRoom = sRoomBssidSet && !memcmp(sAps[i].bssid, sRoomBssid, 6);
+        if (isRoom && sAps[i].security != SEC_OPEN)
+            printf("sniff:   rsn della stanza: cifratura=0x%02x akm=0x%02x (2=PSK, 8=SAE, 18=OWE)\n",
+                   sAps[i].cipher, sAps[i].akm);
         printf("sniff: AP %s%02x%02x%02x%02x%02x%02x ch=%d sicurezza=%s ssid=%s%s\n",
                isRoom ? "DELLA STANZA " : "", sAps[i].bssid[0], sAps[i].bssid[1],
                sAps[i].bssid[2], sAps[i].bssid[3], sAps[i].bssid[4], sAps[i].bssid[5],
