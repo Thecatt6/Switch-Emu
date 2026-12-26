@@ -16,6 +16,17 @@ set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC="$HERE/../native/ldndroid"
 OUT=${LDND_OUT:-/data/local/tmp/ldndroid}
+# Termux (app user) cannot write /data/local/tmp: build next to the home directory and print the
+# one command that installs it as root, instead of failing on a permission error.
+INSTALL_LATER=""
+if ! ( : > "$OUT.writecheck" ) 2>/dev/null; then
+    rm -f "$OUT.writecheck"
+    OUT="${PREFIX:-$HOME}/tmp/ldndroid"
+    mkdir -p "$(dirname -- "$OUT")"
+    INSTALL_LATER="1"
+else
+    rm -f "$OUT.writecheck"
+fi
 
 ZSTD_SOURCES="third_party/zstd/lib/common/debug.c third_party/zstd/lib/common/entropy_common.c \
 third_party/zstd/lib/common/error_private.c third_party/zstd/lib/common/fse_decompress.c \
@@ -49,6 +60,10 @@ $CC -O2 -Wall -Wextra $DEFS -o "$OUT.new" $SOURCES
 chmod 755 "$OUT.new"
 mv "$OUT.new" "$OUT"
 echo "build-phone: $OUT aggiornato ($(ls -l "$OUT" | awk '{print $5}') byte)"
+if [ -n "$INSTALL_LATER" ]; then
+    echo "build-phone: per installarlo nel percorso del demone:"
+    echo "  su -c \"cp '$OUT' /data/local/tmp/ldndroid && chmod 755 /data/local/tmp/ldndroid\""
+fi
 
 if [ "$1" = "--test" ]; then
     for test in test_ldn_keys test_ldn_appdata test_ldn_pia_crypto test_ldn_pia_modules \
