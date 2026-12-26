@@ -615,6 +615,8 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--force")) sAllowChannelLadder = 1;
     if (argc >= 2 && !strcmp(argv[1], "scan")) {
         /* ground truth: what a real console's advertisement looks like, to compare with ours */
         unsigned seconds = 3;
@@ -653,6 +655,9 @@ int main(int argc, char **argv)
             "  assoc: associazione alla stanza via nl80211 (CMD_CONNECT con la PSK), senza\n"
             "         passare dalla selezione di rete di Android: esito = associazione + 4-way\n"
             "  --channel: salta la scansione (che e' EBUSY se un altro processo ha la radio)\n"
+            "  scan --channel C: prova a sintonizzare il monitor (di norma fallisce su qcacld);\n"
+            "             senza --force resta in follow mode invece di spegnere il Wi-Fi\n"
+            "  scan --force:    consente la scalata distruttiva (wlan0 giù, poi svc wifi disable)\n"
             "  scan --follow: non cambia canale, ascolta quello corrente (utile mentre la\n"
             "             stanza e' in onda: la radio e' gia' sintonizzata)\n"
             "       | ldndroid host [--channel N] [--name X]\n"

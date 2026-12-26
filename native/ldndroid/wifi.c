@@ -963,12 +963,23 @@ static int sysfs_set_monitor_channel(const char *iface, int channel)
     return 0;
 }
 
+/* Tuning a monitor vdev on this driver fails even with the radio free (EINVAL after EBUSY), and
+ * the ladder that tries anyway downs wlan0 and disables the framework: never do that by default.
+ * Follow mode needs no tuning at all, because the framework's own scans hop channels and the
+ * monitor hears whatever the radio is tuned to at that instant. */
+int sAllowChannelLadder;
+
 static int monitor_prepare_channels(int fd, int family, struct MonitorSetup *setup)
 {
     int error = sysfs_set_monitor_channel(setup->name, 1);
     if (!error) return 0;
     error = nl_set_channel(fd, family, setup->ifindex, 1);
     if (!error) return 0;
+    if (!sAllowChannelLadder) {
+        printf("monitor: canale non impostabile (%s): resto in follow mode, cioè ascolto il canale "
+               "su cui la radio si trova mentre il framework scansiona\n", strerror(-error));
+        return 0;
+    }
     printf("monitor: canale rifiutato (%s) — la radio è occupata da wlan0; la stacco per i ~12 s di cattura\n",
            strerror(-error));
     if ((setup->wlan0Downed = iface_flags("wlan0", 0, IFF_UP) == 0) != 0) {
