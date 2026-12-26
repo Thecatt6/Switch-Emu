@@ -2212,6 +2212,45 @@ static int join_connect(int fd, int family, int ifindex, const uint8_t bssid[6],
     return -ETIMEDOUT;
 }
 
+/* The ACK of CONNECT only means "request queued": the result of association arrives later as an
+ * NL80211_CMD_CONNECT event carrying STATUS_CODE. Installing a key before that event is answered
+ * with ENOLINK, because cfg80211 does not have a current BSS yet. */
+static int join_wait_connected(int fd, int seconds, uint8_t host[6])
+{
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type == NLMSG_ERROR || (int) nh->nlmsg_type < 16) continue;
+            const struct genlmsghdr *gh = NLMSG_DATA(nh);
+            if (gh->cmd != NL80211_CMD_CONNECT) continue;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            unsigned status = 0;
+            const uint8_t *mac = NULL;
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length)) {
+                if (attr_type(a) == NL80211_ATTR_STATUS_CODE && a->nla_len >= NLA_HDRLEN + 2)
+                    memcpy(&status, attr_payload(a), 2);
+                else if (attr_type(a) == NL80211_ATTR_MAC && a->nla_len >= NLA_HDRLEN + 6)
+                    mac = attr_payload(a);
+            }
+            if (mac) memcpy(host, mac, 6);
+            if (status) {
+                printf("join: la stanza ha rifiutato l'associazione (status %u)\n", status);
+                return -ECONNREFUSED;
+            }
+            return 0;
+        }
+    }
+    return -ETIMEDOUT;
+}
+
 /* Legacy control port: the frames are ordinary packets of the interface, so a packet socket on
  * the LDN ethertype both receives them and sends them. */
 static int join_watch_packets(const char *ifname, int seconds)
@@ -2271,14 +2310,23 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
         overNl = 0;
     }
     if (error) {
-        printf("join: CONNECT fallito (%s)\n", strerror(-error));
+        printf("join: CONNECT rifiutato (%s)\n", strerror(-error));
         close(fd);
         return error;
     }
-    printf("join: associato (%s). Installo il data key LDN come chiave CCMP\n",
+    uint8_t host[6];
+    memcpy(host, bssid, 6);
+    error = join_wait_connected(fd, 15, host);
+    if (error) {
+        printf("join: nessun evento CONNECT con esito (%s)\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    printf("join: associato a %02x%02x%02x%02x%02x%02x (%s). Installo il data key LDN come chiave "
+           "CCMP\n", host[0], host[1], host[2], host[3], host[4], host[5],
            overNl ? "control port via netlink" : "control port classica");
 
-    int error0 = join_new_key(fd, family, ifindex, bssid, 0, key);
+    int error0 = join_new_key(fd, family, ifindex, host, 0, key);
     int error1 = join_new_key(fd, family, ifindex, NULL, 1, key);
     printf("join: NEW_KEY indice 0 (host) %s, indice 1 (broadcast) %s\n",
            error0 ? strerror(-error0) : "ok", error1 ? strerror(-error1) : "ok");
