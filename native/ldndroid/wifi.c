@@ -1389,6 +1389,16 @@ static void sniff_report(void)
 {
     printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
            sManagements, sBeacons, sProbes, sAdvSeen);
+    if (!sManagements) {
+        /* the driver's monitor vdev occasionally comes up attached to nothing: without a single
+         * frame the run proves nothing, so say what to do instead of leaving it ambiguous */
+        printf("sniff: nessun frame: in questa esecuzione il monitor non ha visto l'aria.\n"
+               "sniff: rimedi, in ordine: 1) cmd wifi status (e' connesso? su che canale?)\n"
+               "sniff: 2) rilancia ./ldndroid scan --seconds 10  3) se persiste:\n"
+               "sniff:    cmd wifi set-wifi-enabled disabled ; sleep 3 ; "
+               "cmd wifi set-wifi-enabled enabled\n");
+        return;
+    }
     for (int i = 0; i < sApCount; ++i) {
         /* the room's own AP carries the BSSID of the advertisements: mark it, so a client knows
          * exactly which SSID/channel/security to aim at */
