@@ -373,7 +373,13 @@ int main(int argc, char **argv)
         return wifi_ap_test(12);
     }
     if (argc >= 2 && !strcmp(argv[1], "selftest")) {
-        /* one module at a time, on the phone: no console and no other module needed */
+        /* one module at a time, on the phone: no console and no other module needed.
+         * The modules that touch the real protocol need the console keys: load them here, the
+         * same way host and decode do, or every such module silently reports "skipped". */
+        int loaded = 0;
+        const char *path = find_keys(NULL, &loaded);
+        if (loaded) fprintf(stderr, "ldndroid selftest: chiavi da %s\n", path);
+        else fprintf(stderr, "ldndroid selftest: chiavi non caricate (%s)\n", path);
         int failed = ldn_selftest_run(argc > 2 ? argv[2] : "all");
         return failed < 0 ? 2 : failed == 0 ? 0 : 1;
     }
