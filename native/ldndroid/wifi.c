@@ -1186,65 +1186,6 @@ static void hex_into(char *out, size_t cap, const uint8_t *data, size_t length)
     out[used] = 0;
 }
 
-/* A console-hosted LDN room is its own AP: to know whether we can associate without a supplicant
- * we have to read the beacon. Keeps the SSID, the channel and the security of the strongest
- * beacon seen, so "the room is open" is a measurement and not a guess. */
-static char sBeaconSsid[65];
-static int sBeaconChannel, sBeaconSeen, sBeaconSecurity;
-
-enum { SEC_UNKNOWN, SEC_OPEN, SEC_WPA, SEC_WPA2, SEC_WPA3 };
-
-static uint8_t sRoomBssid[6]; /* bssid of the last advertisement seen */
-static int sRoomBssidSet;
-static uint8_t sBeaconBssid[6];
-
-static void note_beacon(const uint8_t *dot11, ssize_t length)
-{
-    if (length < 36) return;
-    /* a console's room hides its SSID: what identifies its access point is the BSSID, which the
-     * advertisement carries too, so keep that beacon and ignore the neighbours' */
-    memcpy(sBeaconBssid, dot11 + 16, 6);
-    sBeaconSeen = 1;
-    sBeaconChannel = sAdvChannel;
-    int privacy = (dot11[34] | dot11[35] << 8) & 0x0010; /* capability: privacy bit */
-    int rsn = 0, wpa = 0, sae = 0;
-    const uint8_t *ies = dot11 + 36;
-    ssize_t left = length - 36;
-    sBeaconSsid[0] = 0;
-    while (left >= 2) {
-        unsigned id = ies[0], size = ies[1];
-        if ((ssize_t) (size + 2) > left) break;
-        if (id == 0) {
-            unsigned n = size > 32 ? 32 : size;
-            hex_into(sBeaconSsid, sizeof(sBeaconSsid), ies + 2, n);
-        } else if (id == 48) {
-            rsn = 1;
-            /* AKM list: 00:0f:ac:08 = SAE (WPA3), 00:0f:ac:02 = PSK */
-            for (unsigned i = 0; i + 4 <= size; ++i)
-                if (ies[2 + i] == 0x00 && ies[3 + i] == 0x0f && ies[4 + i] == 0xac &&
-                    ies[5 + i] == 0x08)
-                    sae = 1;
-        } else if (id == 221 && size >= 4 && ies[2] == 0x00 && ies[3] == 0x50 &&
-                   ies[4] == 0xf2 && ies[5] == 0x01) {
-            wpa = 1;
-        }
-        ies += size + 2;
-        left -= size + 2;
-    }
-    sBeaconSecurity = sae ? SEC_WPA3 : rsn ? SEC_WPA2 : wpa ? SEC_WPA : privacy ? SEC_WPA2 : SEC_OPEN;
-}
-
-static const char *security_name(int security)
-{
-    switch (security) {
-        case SEC_OPEN: return "aperta";
-        case SEC_WPA: return "WPA";
-        case SEC_WPA2: return "WPA2";
-        case SEC_WPA3: return "WPA3";
-        default: return "sconosciuta";
-    }
-}
-
 static int frequency_to_channel(unsigned freq)
 {
     if (freq == 2484) return 14;
@@ -1253,8 +1194,8 @@ static int frequency_to_channel(unsigned freq)
     return 0;
 }
 
-/* The address a client would need, read from the radiotap header the driver prepends: without it
- * "ch=0" was all we could say about a room we intend to join. */
+/* The channel a client would have to aim at, read from the radiotap header the driver prefixes:
+ * without it "ch=0" was all we could say about a room we intend to join. */
 static int radiotap_channel(const uint8_t *frame, ssize_t length)
 {
     if (length < 8) return 0;
@@ -1277,6 +1218,86 @@ static int radiotap_channel(const uint8_t *frame, ssize_t length)
         }
     }
     return 0;
+}
+
+/* A console-hosted LDN room is its own AP: to know whether we can associate without a supplicant
+ * we have to read its beacon. Keeps every access point seen (bounded), because the interesting
+ * question is whether the room's own AP is on the air at all, with which SSID and security. */
+#define MAX_SEEN_APS 32
+
+struct SeenAp {
+    uint8_t bssid[6];
+    char ssid[65];
+    int channel;
+    int security;
+    unsigned beacons;
+};
+
+static struct SeenAp sAps[MAX_SEEN_APS];
+static uint8_t sRoomBssid[6]; /* bssid of the last advertisement seen */
+static int sRoomBssidSet;
+static int radiotap_channel(const uint8_t *frame, ssize_t length);
+static int sApCount;
+static int sBeaconChannel, sBeaconSeen;
+
+enum { SEC_UNKNOWN, SEC_OPEN, SEC_WPA, SEC_WPA2, SEC_WPA3 };
+
+static void note_beacon(const uint8_t *dot11, ssize_t length)
+{
+    if (length < 36) return;
+    sBeaconSeen = 1;
+    sBeaconChannel = sAdvChannel;
+    int privacy = (dot11[34] | dot11[35] << 8) & 0x0010; /* capability: privacy bit */
+    int rsn = 0, wpa = 0, sae = 0;
+    char ssid[65] = "";
+    const uint8_t *ies = dot11 + 36;
+    ssize_t left = length - 36;
+    while (left >= 2) {
+        unsigned id = ies[0], size = ies[1];
+        if ((ssize_t) (size + 2) > left) break;
+        if (id == 0) {
+            unsigned n = size > 32 ? 32 : size;
+            hex_into(ssid, sizeof(ssid), ies + 2, n);
+        } else if (id == 48) {
+            rsn = 1;
+            /* AKM list: 00:0f:ac:08 = SAE (WPA3), 00:0f:ac:02 = PSK */
+            for (unsigned i = 0; i + 4 <= size; ++i)
+                if (ies[2 + i] == 0x00 && ies[3 + i] == 0x0f && ies[4 + i] == 0xac &&
+                    ies[5 + i] == 0x08)
+                    sae = 1;
+        } else if (id == 221 && size >= 4 && ies[2] == 0x00 && ies[3] == 0x50 &&
+                   ies[4] == 0xf2 && ies[5] == 0x01) {
+            wpa = 1;
+        }
+        ies += size + 2;
+        left -= size + 2;
+    }
+    int security = sae ? SEC_WPA3 : rsn ? SEC_WPA2 : wpa ? SEC_WPA : privacy ? SEC_WPA2 : SEC_OPEN;
+    /* one entry per BSSID: beacons repeat ten times a second */
+    for (int i = 0; i < sApCount; ++i) {
+        if (!memcmp(sAps[i].bssid, dot11 + 16, 6)) {
+            ++sAps[i].beacons;
+            return;
+        }
+    }
+    if (sApCount >= MAX_SEEN_APS) return;
+    struct SeenAp *ap = &sAps[sApCount++];
+    memcpy(ap->bssid, dot11 + 16, 6);
+    snprintf(ap->ssid, sizeof(ap->ssid), "%s", ssid);
+    ap->channel = sAdvChannel;
+    ap->security = security;
+    ap->beacons = 1;
+}
+
+static const char *security_name(int security)
+{
+    switch (security) {
+        case SEC_OPEN: return "aperta";
+        case SEC_WPA: return "WPA";
+        case SEC_WPA2: return "WPA2";
+        case SEC_WPA3: return "WPA3";
+        default: return "sconosciuta";
+    }
 }
 
 static void sniff_frame(const uint8_t *frame, ssize_t length)
@@ -1332,13 +1353,16 @@ static void sniff_report(void)
 {
     printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
            sManagements, sBeacons, sProbes, sAdvSeen);
-    if (sBeaconSeen) {
-        /* what an LDN client needs before it can even try: SSID, channel, security.
-         * Prefer the beacon of the room's own AP (same BSSID as the advertisement). */
-        int isRoom = sRoomBssidSet && !memcmp(sBeaconBssid, sRoomBssid, 6);
-        printf("sniff: AP %s%s ch=%d sicurezza=%s\n",
-               isRoom ? "della stanza " : "", sBeaconSsid[0] ? sBeaconSsid : "(ssid nascosto)",
-               sBeaconChannel, security_name(sBeaconSecurity));
+    for (int i = 0; i < sApCount; ++i) {
+        /* the room's own AP carries the BSSID of the advertisements: mark it, so a client knows
+         * exactly which SSID/channel/security to aim at */
+        int isRoom = sRoomBssidSet && !memcmp(sAps[i].bssid, sRoomBssid, 6);
+        printf("sniff: AP %s%02x%02x%02x%02x%02x%02x ch=%d sicurezza=%s ssid=%s%s\n",
+               isRoom ? "DELLA STANZA " : "", sAps[i].bssid[0], sAps[i].bssid[1],
+               sAps[i].bssid[2], sAps[i].bssid[3], sAps[i].bssid[4], sAps[i].bssid[5],
+               sAps[i].channel, security_name(sAps[i].security),
+               sAps[i].ssid[0] ? sAps[i].ssid : "-",
+               sAps[i].ssid[0] ? "" : " (ssid nascosto)");
     }
     if (sManagements == 0)
         printf("sniff: nessun frame ricevuto: la cattura non funziona (canale non sintonizzato)\n");
@@ -1369,7 +1393,7 @@ int wifi_sniff_own_adv(unsigned seconds)
     sAdvSeen = sBeacons = sProbes = sManagements = 0;
     sAdvCrc = 0;
     sBeaconSeen = 0;
-    sBeaconSsid[0] = 0;
+    sApCount = 0;
     sAdvChannel = 0;
     static uint8_t buffer[8192];
     time_t started = time(NULL);
@@ -1445,7 +1469,7 @@ int wifi_sniff_adv(unsigned seconds, int channel)
     sAdvCrc = 0;
     sBeacons = sProbes = sManagements = 0;
     sBeaconSeen = 0;
-    sBeaconSsid[0] = 0;
+    sApCount = 0;
     static uint8_t buffer[8192];
     if (channel == 0) {
         /* follow mode: no channel control at all. Used while our own room is on the air, so
