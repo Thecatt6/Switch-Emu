@@ -143,6 +143,14 @@ int wifi_iface_type(const char *name, int *type)
 
 /* Force a netdev back to a usable type: the type can only be changed while the interface is
  * down, and a p2p0 stuck in monitor mode answers ENETDOWN to every management frame. */
+int wifi_iface_type_from_name(const char *typeName)
+{
+    if (!typeName) return -1;
+    for (int i = 1; i < (int) (sizeof(kNlTypes) / sizeof(kNlTypes[0])); ++i)
+        if (!strcmp(kNlTypes[i], typeName)) return i;
+    return -1;
+}
+
 int wifi_set_iface_type_name(const char *name, const char *typeName)
 {
     if (!name || !typeName) return -EINVAL;

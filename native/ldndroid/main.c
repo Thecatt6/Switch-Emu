@@ -519,6 +519,15 @@ int main(int argc, char **argv)
                    wifi_iface_type_name(type), error ? strerror(-error) : "");
             return error ? 1 : 0;
         }
+        /* SET_INTERFACE towards the type the netdev already has is answered with EINVAL, which
+         * looked like a failure while it meant "nothing to do": say that instead */
+        int wanted = wifi_iface_type_from_name(argv[3]);
+        int current = -1;
+        if (!wifi_iface_type(argv[2], &current) && current == wanted) {
+            printf("iface: %s è già tipo %d (%s), niente da fare\n", argv[2], current,
+                   wifi_iface_type_name(current));
+            return 0;
+        }
         int changed = wifi_set_iface_type_name(argv[2], argv[3]);
         if (changed) {
             printf("iface: cambio a %s rifiutato (%s)\n", argv[3], strerror(-changed));
