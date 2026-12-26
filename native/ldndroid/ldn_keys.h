@@ -37,6 +37,11 @@ int ldn_keys_supports(int protocol);
 int ldn_keys_derive(int protocol, const uint8_t *data, size_t len, int advertise, uint8_t out[16]);
 /* CCMP key of the room's Wi-Fi network. */
 int ldn_keys_network(const ldn_network_t *net, uint8_t out[16]);
+/* data/Wi-Fi key of a session: derived from the server random and the room password */
+int ldn_keys_data_key(const uint8_t serverRandom[16], const uint8_t *password, size_t passwordLen,
+                      int protocol, uint8_t out[16]);
+/* plaintext of an advertisement, or 0 when it cannot be read */
+size_t ldn_advert_plain(const uint8_t *body, size_t len, uint8_t *out, size_t cap);
 
 /* Advertisement encoding (protocol 3, version 4) — the action-frame body. */
 int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t *out, size_t cap,

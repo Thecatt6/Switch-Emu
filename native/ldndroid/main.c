@@ -428,6 +428,65 @@ int main(int argc, char **argv)
         printf("%s", report);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "netpass")) {
+        /* What a client needs to associate to a console's LDN room: the SSID is the hex of the
+         * 16 network id bytes, the Wi-Fi key is the session data key. Printed for the operator's
+         * own room, so it can be tried with the phone's own Wi-Fi: no supplicant of ours. */
+        int loaded = 0;
+        const char *path = find_keys(NULL, &loaded);
+        if (!loaded) {
+            fprintf(stderr, "ldndroid netpass: chiavi non caricate (%s)\n", path);
+            return 2;
+        }
+        static uint8_t body[4096];
+        size_t length = 0;
+        size_t n = strlen(argv[2]);
+        for (size_t i = 0; i + 1 < n && length < sizeof(body); i += 2) {
+            char pair[3] = {argv[2][i], argv[2][i + 1], 0};
+            char *end = NULL;
+            long value = strtol(pair, &end, 16);
+            if (!end || *end) break;
+            body[length++] = (uint8_t) value;
+        }
+        static uint8_t plain[2048];
+        size_t size = ldn_advert_plain(body, length, plain, sizeof(plain));
+        if (!size) {
+            fprintf(stderr, "ldndroid netpass: advertisement non leggibile con queste chiavi\n");
+            return 1;
+        }
+        static const uint8_t zeros[16] = {0};
+        static const uint8_t seed[64] = {
+            0xfc, 0xb6, 0xf6, 0xad, 0xb9, 0xdf, 0xea, 0x66, 0xac, 0xa9, 0xc3, 0x26, 0x14, 0x9d,
+            0x2b, 0x3b, 0x08, 0xa7, 0x81, 0x89, 0x5c, 0xbf, 0x78, 0xf7, 0x20, 0xd7, 0x8b, 0x85,
+            0xa5, 0x75, 0x84, 0xa9, 0x96, 0x65, 0xd2, 0x37, 0x79, 0x7b, 0x2a, 0x41, 0xdd, 0xef,
+            0x14, 0x06, 0x3e, 0xc2, 0x8d, 0x25, 0x91, 0x43, 0xaf, 0x78, 0x32, 0xfb, 0x3c, 0xbc,
+            0xf2, 0x75, 0x9c, 0xbf, 0xbd, 0xc8, 0x1d, 0x8c};
+        char ssid[33];
+        for (int i = 0; i < 16; ++i) snprintf(ssid + 2 * i, 3, "%02x", body[28 + i]);
+        /* layout of the decrypted payload: server random 16, token 8, security, policy,
+         * app version 2, unknown 8, channel 2, max, count (as in kinnay/LDN) */
+        unsigned channelWord = (unsigned) (plain[36] << 8) | plain[37];
+        printf("netpass: ssid=%s ch=%u banda=%u sicurezza=%u policy=%u max=%u membri=%u\n",
+               ssid, channelWord & 0x3ff, channelWord >> 10, plain[24], plain[25], plain[38],
+               plain[39]);
+        printf("netpass: candidati per la chiave Wi-Fi (prova in ordine):\n");
+        const struct { const char *label; const uint8_t *data; size_t len; } candidates[] = {
+            {"password = 16 byte nulli", zeros, 16},
+            {"password = 64 byte (seme GB-Link)", seed, 64},
+            {"password = vuota", NULL, 0},
+        };
+        for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+            uint8_t key[16];
+            if (!ldn_keys_data_key(plain, candidates[i].data, candidates[i].len, 3, key)) continue;
+            printf("netpass: %-32s passphrase=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
+                   "%02x%02x%02x%02x\n", candidates[i].label, key[0], key[1], key[2], key[3],
+                   key[4], key[5], key[6], key[7], key[8], key[9], key[10], key[11], key[12],
+                   key[13], key[14], key[15]);
+            memset(key, 0, sizeof(key));
+        }
+        printf("netpass: prova con: cmd wifi connect-network %s wpa2 <passphrase>\n", ssid);
+        return 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "iface")) {
         /* inspect or restore a netdev type: an interface left in monitor mode rejects every
          * management frame with ENETDOWN, and only a retype while down fixes it */

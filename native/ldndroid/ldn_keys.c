@@ -65,6 +65,19 @@ static const uint8_t kNetworkSeed[64] = {
     0x96, 0x65, 0xd2, 0x37, 0x79, 0x7b, 0x2a, 0x41, 0xdd, 0xef, 0x14, 0x06, 0x3e, 0xc2, 0x8d, 0x25,
     0x91, 0x43, 0xaf, 0x78, 0x32, 0xfb, 0x3c, 0xbc, 0xf2, 0x75, 0x9c, 0xbf, 0xbd, 0xc8, 0x1d, 0x8c};
 
+/* The Wi-Fi link of an LDN room is protected with the *data* key of the session, derived from
+ * the server random plus the room password (kinnay/LDN: derive_data_key). The access point's
+ * SSID is the hex of the 16 network id bytes, and this key is what a client must present. */
+int ldn_keys_data_key(const uint8_t serverRandom[16], const uint8_t *password, size_t passwordLen,
+                      int protocol, uint8_t out[16])
+{
+    uint8_t material[16 + 128];
+    if (!serverRandom || passwordLen > sizeof(material) - 16) return 0;
+    memcpy(material, serverRandom, 16);
+    if (passwordLen) memcpy(material + 16, password, passwordLen);
+    return ldn_keys_derive(protocol, material, 16 + passwordLen, 0, out);
+}
+
 int ldn_keys_network(const ldn_network_t *net, uint8_t out[16])
 {
     uint8_t material[16 + sizeof(kNetworkSeed)];
@@ -185,6 +198,30 @@ static size_t append_hex(char *out, size_t cap, size_t used, const uint8_t *data
     }
     out[used] = 0;
     return used;
+}
+
+/* Decrypts an advertisement and returns the plaintext payload (server random, security, ...).
+ * Returns the payload length, or 0 when the frame cannot be read with these keys. */
+size_t ldn_advert_plain(const uint8_t *body, size_t len, uint8_t *out, size_t cap)
+{
+    if (!body || !out || len < 68 || memcmp(body, kAdvHeaderMagic, 8)) return 0;
+    unsigned enc = body[45];
+    unsigned size = (unsigned) (body[46] << 8) | body[47];
+    if (size > cap) return 0;
+    if (enc == 1) {
+        if (len < 84 + size) return 0;
+        memcpy(out, body + 84, size);
+        return size;
+    }
+    if (enc != 3) return 0;
+    if (len < 68 + size) return 0;
+    uint8_t key[16], nonce[12] = {0};
+    if (!ldn_keys_derive(3, body + 12, 32, 1, key)) return 0;
+    memcpy(nonce, body + 48, 4);
+    int ok = ldn_aes128_gcm(key, 16, nonce, 12, body + 12, 40, body + 68, size, out,
+                            (uint8_t *) body + 52, 16, 0);
+    memset(key, 0, sizeof(key));
+    return ok == 1 ? size : 0;
 }
 
 int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t cap)
