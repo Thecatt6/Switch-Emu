@@ -20,6 +20,15 @@ int ldn_keys_store(const char *name, const uint8_t value[16])
     return -1;
 }
 
+/* Drops every stored key. The self-tests use it: a module that installs placeholder keys must
+ * give the keyring back empty, otherwise the next module sees keys that are not the console's
+ * and fails on a decryption that was never going to work. */
+void ldn_keys_clear(void)
+{
+    memset(s_keys, 0, sizeof(s_keys));
+    memset(s_have, 0, sizeof(s_have));
+}
+
 void ldn_keys_status(int *kek, int *gen, int *master00, int *master12)
 {
     if (kek) *kek = s_have[0];

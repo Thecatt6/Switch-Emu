@@ -34,25 +34,30 @@ DEFS="-I. -DZSTD_LEGACY_SUPPORT=0 -DZSTD_MULTITHREAD=0 -DZSTD_DISABLE_ASM"
 
 host_build() {
     mkdir -p "$SRC/bin/host"
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -o "$SRC/bin/host/ldndroid" $SOURCES )
+    # LDND_STATIC=1 links everything statically: the binary then runs on any x86_64 Linux,
+    # including a live USB whose glibc is older than the one it was built against. That is what
+    # makes a live session possible without a compiler on the stick (see host/live-usb.md).
+    HOST_EXTRA=
+    [ "${LDND_STATIC:-0}" = "1" ] && HOST_EXTRA=-static
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -o "$SRC/bin/host/ldndroid" $SOURCES )
     echo "ldndroid (host): $SRC/bin/host/ldndroid"
     # self-tests, one binary per module (the daemon runs the same functions on the phone)
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_keys" test_ldn_keys.c ldn_keys.c ldn_crypto.c \
         ldn_appdata.c && \
       "$SRC/bin/host/test_ldn_keys" && \
-      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_appdata" test_ldn_appdata.c ldn_appdata.c && \
       "$SRC/bin/host/test_ldn_appdata" && \
-      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+      ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_pia_crypto" test_ldn_pia_crypto.c ldn_pia_crypto.c \
         ldn_crypto.c $ZSTD_SOURCES && "$SRC/bin/host/test_ldn_pia_crypto" )
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_pia_modules" test_ldn_pia_modules.c ldn_pia_message.c \
         ldn_pia_link.c ldn_pia_session.c ldn_pia_crypto.c ldn_crypto.c $ZSTD_SOURCES \
         && "$SRC/bin/host/test_ldn_pia_modules" )
     # the bridge touches the room and the wire, so this test links them (still no radio)
-    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS -DLDN_TEST_STANDALONE \
+    ( cd "$SRC" && ${LDND_CC:-cc} -O2 -Wall -Wextra $DEFS $HOST_EXTRA -DLDN_TEST_STANDALONE \
         -o "$SRC/bin/host/test_ldn_pia_bridge" test_ldn_pia_bridge.c ldn_pia_bridge.c \
         ldn_pia_session.c ldn_pia_message.c ldn_pia_link.c ldn_pia_crypto.c ldn_crypto.c \
         ldn_room.c ldn_appdata.c ldn_keys.c ldn_wire.c transport.c wifi.c wifi_probe.c \

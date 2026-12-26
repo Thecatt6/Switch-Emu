@@ -229,6 +229,9 @@ int ldn_test_keys(void)
         }
     }
 
+    /* the placeholder keys above are ours, not the console's: leave the keyring as we found it,
+     * so `selftest all` does not make the next module decrypt a real advert with them */
+    ldn_keys_clear();
     return fails;
 }
 

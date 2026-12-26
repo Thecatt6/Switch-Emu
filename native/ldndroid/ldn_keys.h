@@ -31,6 +31,8 @@ typedef struct {
 /* prod.keys material, stored once and never read back. */
 int ldn_keys_store(const char *name, const uint8_t value[16]); /* 0 ok, -1 unknown name */
 void ldn_keys_status(int *kek, int *gen, int *master00, int *master12);
+/* Forgets every stored key (self-tests hand the keyring back empty). */
+void ldn_keys_clear(void);
 int ldn_keys_supports(int protocol);
 
 /* LDN key ladder: master -> kek -> seed -> gen -> SHA256(data). */

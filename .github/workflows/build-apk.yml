@@ -10,6 +10,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The daemon's own modules, on the host: no NDK, no submodule, a couple of minutes. This is the
+  # job that would have caught a self-test which only passes when it runs alone.
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build for the host and run every module
+        run: |
+          ./scripts/build-ldndroid.sh --host
+          ./native/ldndroid/bin/host/ldndroid selftest
+
+      - name: Static build (the one a live USB runs)
+        run: |
+          LDND_STATIC=1 ./scripts/build-ldndroid.sh --host
+          ldd native/ldndroid/bin/host/ldndroid 2>&1 | grep -q "not a dynamic executable"
+          ./native/ldndroid/bin/host/ldndroid selftest
+
   apk:
     runs-on: ubuntu-latest
     steps:
