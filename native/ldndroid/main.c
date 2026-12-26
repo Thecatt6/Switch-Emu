@@ -550,9 +550,19 @@ int main(int argc, char **argv)
         }
         const char *ifname = argc > 5 && argv[5][0] != '-' ? argv[5] : "wlan0";
         int seconds = 8;
-        for (int i = 5; i < argc; ++i)
+        unsigned freqHint = 0;
+        for (int i = 5; i < argc; ++i) {
             if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[i + 1]);
-        int result = wifi_assoc(ifname, mac, argv[3], argv[4], seconds);
+            /* --channel skips the scan: the room's channel comes from the advertisement, and a
+             * scan is refused with EBUSY while another process holds the radio */
+            if (!strcmp(argv[i], "--channel") && i + 1 < argc) {
+                int channel = atoi(argv[i + 1]);
+                if (channel == 14) freqHint = 2484;
+                else if (channel >= 1 && channel <= 13) freqHint = 2412 + 5 * (unsigned) (channel - 1);
+            }
+            if (!strcmp(argv[i], "--freq") && i + 1 < argc) freqHint = (unsigned) atoi(argv[i + 1]);
+        }
+        int result = wifi_assoc(ifname, mac, argv[3], argv[4], seconds, freqHint);
         if (!result)
             printf("assoc: ora serve un indirizzo: ip addr add 169.254.15.2/16 dev %s && "
                    "ping -c 2 169.254.15.1\n", ifname);
@@ -635,9 +645,10 @@ int main(int argc, char **argv)
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
             "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
             "       | ldndroid decode <hex dell'advertisement>\n"
-            "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N]\n"
+            "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N] [--channel C]\n"
             "  assoc: associazione alla stanza via nl80211 (CMD_CONNECT con la PSK), senza\n"
             "         passare dalla selezione di rete di Android: esito = associazione + 4-way\n"
+            "  --channel: salta la scansione (che e' EBUSY se un altro processo ha la radio)\n"
             "  scan --follow: non cambia canale, ascolta quello corrente (utile mentre la\n"
             "             stanza e' in onda: la radio e' gia' sintonizzata)\n"
             "       | ldndroid host [--channel N] [--name X]\n"

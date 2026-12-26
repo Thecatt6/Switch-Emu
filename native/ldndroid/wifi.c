@@ -1927,7 +1927,7 @@ static int assoc_connect(int fd, int family, int ifindex, const uint8_t bssid[6]
 }
 
 int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, const char *passphrase,
-               int scanSeconds)
+               int scanSeconds, unsigned freqHint)
 {
     if (!ssid || strlen(ssid) < 1 || strlen(ssid) > 32) return -EINVAL;
     if (!passphrase || strlen(passphrase) < 8 || strlen(passphrase) > 63) return -EINVAL;
@@ -1949,10 +1949,17 @@ int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, con
     }
     iface_flags(ifname, IFF_UP, 0);
 
-    unsigned freq = 0;
+    /* With --channel we go straight to the connect: a scan is refused with EBUSY whenever another
+     * process (the phone's own supplicant, or one we started by hand) already owns the radio, and
+     * the beacon told us the channel anyway. */
+    unsigned freq = freqHint;
+    if (freq) printf("assoc: canale imposto a %u MHz, salto la scansione\n", freq);
+    int reported = 0;
     for (int attempt = 0; attempt < scanSeconds && !freq; ++attempt) {
         int error = nl_trigger_scan(fd, family);
-        if (error) printf("assoc: TRIGGER_SCAN %s\n", strerror(-error));
+        if (error && ++reported == 1)
+            printf("assoc: TRIGGER_SCAN %s (un altro processo ha la radio: --channel lo evita)\n",
+                   strerror(-error));
         usleep(1000 * 1000);
         freq = assoc_find_freq(fd, family, bssid);
     }

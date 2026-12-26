@@ -76,7 +76,7 @@ int wifi_iface_type(const char *name, int *type);
 int wifi_set_iface_type_name(const char *name, const char *typeName);
 int wifi_iface_type_from_name(const char *typeName);
 int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid,
-               const char *passphrase, int scanSeconds);
+               const char *passphrase, int scanSeconds, unsigned freqHint);
 const char *wifi_iface_type_name(int type);
 const char *wifi_tx_iface(void);
 int wifi_vendor_send_action(const char *iface, const uint8_t *body, size_t len, int channel,
