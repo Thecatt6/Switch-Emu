@@ -475,16 +475,26 @@ int main(int argc, char **argv)
             {"password = 64 byte (seme GB-Link)", seed, 64},
             {"password = vuota", NULL, 0},
         };
+        char bssid[13];
+        for (int i = 0; i < 6; ++i) snprintf(bssid + 2 * i, 3, "%02x", body[16 + i]);
         for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
             uint8_t key[16];
             if (!ldn_keys_data_key(plain, candidates[i].data, candidates[i].len, 3, key)) continue;
-            printf("netpass: %-32s passphrase=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
-                   "%02x%02x%02x%02x\n", candidates[i].label, key[0], key[1], key[2], key[3],
-                   key[4], key[5], key[6], key[7], key[8], key[9], key[10], key[11], key[12],
-                   key[13], key[14], key[15]);
+            char passphrase[33];
+            for (int k = 0; k < 16; ++k) snprintf(passphrase + 2 * k, 3, "%02x", key[k]);
+            printf("netpass: %s\n", candidates[i].label);
+            /* -h marks the network hidden: the console's access point does not broadcast its
+             * SSID (its beacon carries zeroes), and without -h Android never even tries.
+             * -b pins the BSSID and -r none keeps our MAC stable, so we can recognise ourselves
+             * in the room's participant list afterwards. */
+            printf("  cmd wifi connect-network %s wpa2 %s -h -b %02x:%02x:%02x:%02x:%02x:%02x "
+                   "-r none\n", ssid, passphrase, body[16], body[17], body[18], body[19], body[20],
+                   body[21]);
             memset(key, 0, sizeof(key));
+            memset(passphrase, 0, sizeof(passphrase));
         }
-        printf("netpass: prova con: cmd wifi connect-network %s wpa2 <passphrase>\n", ssid);
+        printf("netpass: se fallisce, l'SSID e la passphrase cambiano a ogni nuova stanza: "
+               "rigenerali con una cattura fresca\n");
         return 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "iface")) {
