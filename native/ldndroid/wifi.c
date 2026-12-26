@@ -2117,3 +2117,159 @@ int wifi_eapol_watch(const char *ifname, int seconds)
                "associazione\n");
     return seen ? 0 : -ENODATA;
 }
+
+/* ---------------- client role, the LDN way ----------------
+ *
+ * The room's AP advertises WPA2, but there is no authenticator: no EAPOL-Key is ever sent, which
+ * is why the framework gives up after a few seconds. The reference implementation (kinnay/LDN)
+ * joins like this, and it works against real consoles:
+ *
+ *   - CMD_CONNECT with the RSN IE (CCMP/PSK), PRIVACY and no passphrase;
+ *   - the LDN data key (derive_data_key(server_random, password)) installed directly with
+ *     CMD_NEW_KEY as a CCMP key: index 0 for the host, index 1 for broadcast;
+ *   - control port on ethertype 0x88B7 (LDN), over nl80211: that is the data channel the
+ *     protocol itself uses, and it is what carries the LDN frames to and from userspace.
+ */
+static int join_new_key(int fd, int family, int ifindex, const uint8_t *peer, unsigned keyIndex,
+                        const uint8_t key[16])
+{
+    uint8_t inner[96];
+    size_t in = 0;
+    put_attr_u32(inner, &in, NL80211_KEY_CIPHER, LDN_CIPHER_CCMP);
+    put_attr_u32(inner, &in, NL80211_KEY_IDX, keyIndex);
+    put_attr_buf(inner, &in, NL80211_KEY_DATA, key, 16);
+    uint8_t attrs[192];
+    size_t off = 0;
+    put_attr_u32(attrs, &off, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (peer) put_attr_buf(attrs, &off, NL80211_ATTR_MAC, peer, 6);
+    put_attr_buf(attrs, &off, NL80211_ATTR_KEY, inner, in);
+    return nl_command(fd, family, NL80211_CMD_NEW_KEY, attrs, off);
+}
+
+/* The RSN element the station announces: version 1, group CCMP, pairwise CCMP, AKM PSK,
+ * capabilities 12 — byte for byte the one the reference sends. */
+static const uint8_t kRsnElement[] = {
+    48, 20,                         /* id, length */
+    1, 0,                           /* version 1 */
+    0x00, 0x0f, 0xac, 0x04,         /* group CCMP */
+    1, 0, 0x00, 0x0f, 0xac, 0x04,   /* 1 pairwise, CCMP */
+    1, 0, 0x00, 0x0f, 0xac, 0x02,   /* 1 akm, PSK */
+    12, 0                           /* capabilities */
+};
+
+int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
+              unsigned freq, int seconds)
+{
+    if (!ssid || !*ssid || strlen(ssid) > 32) return -EINVAL;
+    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    iface_flags(ifname, IFF_UP, 0);
+
+    uint8_t attrs[640];
+    size_t off = 0;
+    put_attr_u32(attrs, &off, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (freq) put_attr_u32(attrs, &off, NL80211_ATTR_WIPHY_FREQ, freq);
+    put_attr_buf(attrs, &off, NL80211_ATTR_MAC, bssid, 6);
+    put_attr_buf(attrs, &off, NL80211_ATTR_SSID, ssid, strlen(ssid));
+    put_attr_u32(attrs, &off, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
+    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &off, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
+    put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
+    put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
+    put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT);
+    put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
+    put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
+    put_attr_flag(attrs, &off, NL80211_ATTR_SOCKET_OWNER);
+
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t payload[640];
+    } request;
+    memset(&request, 0, sizeof(request));
+    memcpy(request.payload, attrs, off);
+    request.nh.nlmsg_len = (unsigned) NLMSG_LENGTH(sizeof(request.gh) + off);
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = NL80211_CMD_CONNECT;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) {
+        int error = -errno;
+        close(fd);
+        return error;
+    }
+    printf("join: CONNECT inviato (SSID %.32s, %u MHz, RSN CCMP/PSK, control port 0x88b7)\n",
+           ssid, freq);
+    fflush(stdout);
+
+    int error = -ETIMEDOUT;
+    for (int waited = 0; waited < 15; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type != NLMSG_ERROR) continue;
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            error = err->error < 0 ? err->error : 0;
+        }
+        if (!error) break;
+    }
+    if (error) {
+        printf("join: CONNECT fallito (%s)\n", strerror(-error));
+        close(fd);
+        return error;
+    }
+    printf("join: associato. Installo il data key LDN come chiave CCMP\n");
+    int error0 = join_new_key(fd, family, ifindex, bssid, 0, key);
+    int error1 = join_new_key(fd, family, ifindex, NULL, 1, key);
+    printf("join: NEW_KEY indice 0 (host) %s, indice 1 (broadcast) %s\n",
+           error0 ? strerror(-error0) : "ok", error1 ? strerror(-error1) : "ok");
+    fflush(stdout);
+
+    int frames = 0;
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type == NLMSG_ERROR || (int) nh->nlmsg_type < 16) continue;
+            const struct genlmsghdr *gh = NLMSG_DATA(nh);
+            if (gh->cmd != NL80211_CMD_CONTROL_PORT_FRAME) continue;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            const uint8_t *frame = NULL;
+            size_t frameLength = 0;
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length))
+                if (attr_type(a) == NL80211_ATTR_FRAME) {
+                    frame = attr_payload(a);
+                    frameLength = (size_t) (a->nla_len - NLA_HDRLEN);
+                }
+            if (!frame) continue;
+            ++frames;
+            printf("join: frame 0x88b7 (%zu B):", frameLength);
+            for (size_t i = 0; i < frameLength && i < 48; ++i) printf(" %02x", frame[i]);
+            printf("%s\n", frameLength > 48 ? " …" : "");
+            fflush(stdout);
+        }
+    }
+    close(fd);
+    printf("join: %d frame LDN ricevuti in %d s\n", frames, seconds);
+    return frames ? 0 : -ENODATA;
+}

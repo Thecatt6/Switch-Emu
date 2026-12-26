@@ -572,6 +572,40 @@ int main(int argc, char **argv)
                    "ping -c 2 169.254.15.1\n", ifname);
         return result ? 1 : 0;
     }
+    if (argc >= 5 && !strcmp(argv[1], "join")) {
+        /* join <bssid> <ssid> <data-key-hex> [ifname] [--channel C] [--seconds N]
+         * The room has no authenticator: it is joined with the LDN data key installed as a CCMP
+         * key, and the LDN frames themselves travel on the control port (0x88b7). */
+        uint8_t mac[6], key[16];
+        if (sscanf(argv[2], "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &mac[0], &mac[1], &mac[2], &mac[3],
+                   &mac[4], &mac[5]) != 6) {
+            printf("join: bssid non valido, atteso aa:bb:cc:dd:ee:ff\n");
+            return 1;
+        }
+        if (strlen(argv[4]) != 32) {
+            printf("join: il data key sono 32 caratteri hex (16 byte, come li stampa netpass)\n");
+            return 1;
+        }
+        for (int i = 0; i < 16; ++i) {
+            unsigned value = 0;
+            if (sscanf(argv[4] + 2 * i, "%2x", &value) != 1) {
+                printf("join: data key non esadecimale\n");
+                return 1;
+            }
+            key[i] = (uint8_t) value;
+        }
+        const char *ifname = argc > 5 && argv[5][0] != '-' ? argv[5] : "wlan0";
+        unsigned freq = 0;
+        int seconds = 12;
+        for (int i = 5; i < argc; ++i) {
+            if (!strcmp(argv[i], "--channel") && i + 1 < argc) {
+                int channel = atoi(argv[i + 1]);
+                if (channel >= 1 && channel <= 13) freq = 2412 + 5 * (unsigned) (channel - 1);
+            }
+            if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[i + 1]);
+        }
+        return wifi_join(ifname, mac, argv[3], key, freq, seconds) ? 1 : 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
         /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
          * answer for a given command? "drvcmd wlan0 GETBAND" is the cheapest sanity check. */
@@ -652,6 +686,9 @@ int main(int argc, char **argv)
             "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
             "       | ldndroid decode <hex dell'advertisement>\n"
             "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N] [--channel C]\n"
+            "       | ldndroid join <bssid> <ssid> <data-key-hex> [ifname] [--channel C] [--seconds N]\n"
+            "  join: la stanza non ha authenticator: si entra installando il data key LDN come\n"
+            "        chiave CCMP e parlando sulla control port 0x88b7 (il canale dati del LDN)\n"
             "  assoc: associazione alla stanza via nl80211 (CMD_CONNECT con la PSK), senza\n"
             "         passare dalla selezione di rete di Android: esito = associazione + 4-way\n"
             "  --channel: salta la scansione (che e' EBUSY se un altro processo ha la radio)\n"
