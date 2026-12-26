@@ -428,7 +428,7 @@ int main(int argc, char **argv)
         printf("%s", report);
         return 0;
     }
-    if (argc >= 3 && !strcmp(argv[1], "netpass")) {
+    if (argc >= 3 && !strcmp(argv[1], "netpass")) { /* netpass <body-hex> [bssid] */
         /* What a client needs to associate to a console's LDN room: the SSID is the hex of the
          * 16 network id bytes, the Wi-Fi key is the session data key. Printed for the operator's
          * own room, so it can be tried with the phone's own Wi-Fi: no supplicant of ours. */
@@ -475,8 +475,10 @@ int main(int argc, char **argv)
             {"password = 64 byte (seme GB-Link)", seed, 64},
             {"password = vuota", NULL, 0},
         };
-        char bssid[13];
-        for (int i = 0; i < 6; ++i) snprintf(bssid + 2 * i, 3, "%02x", body[16 + i]);
+        /* the BSSID is not inside the advertisement payload: it is the transmitter address of
+         * the 802.11 header, which `scan` prints as bssid=. Passing a made-up one (-b) makes
+         * Android wait forever for an access point that does not exist. */
+        const char *bssid = argc > 3 ? argv[3] : NULL;
         for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
             uint8_t key[16];
             if (!ldn_keys_data_key(plain, candidates[i].data, candidates[i].len, 3, key)) continue;
@@ -487,9 +489,8 @@ int main(int argc, char **argv)
              * SSID (its beacon carries zeroes), and without -h Android never even tries.
              * -b pins the BSSID and -r none keeps our MAC stable, so we can recognise ourselves
              * in the room's participant list afterwards. */
-            printf("  cmd wifi connect-network %s wpa2 %s -h -b %02x:%02x:%02x:%02x:%02x:%02x "
-                   "-r none\n", ssid, passphrase, body[16], body[17], body[18], body[19], body[20],
-                   body[21]);
+            printf("  cmd wifi connect-network %s wpa2 %s -h%s%s -r none\n", ssid, passphrase,
+                   bssid ? " -b " : "", bssid ? bssid : "");
             memset(key, 0, sizeof(key));
             memset(passphrase, 0, sizeof(passphrase));
         }
