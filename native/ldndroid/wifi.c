@@ -1194,9 +1194,16 @@ static int sBeaconChannel, sBeaconSeen, sBeaconSecurity;
 
 enum { SEC_UNKNOWN, SEC_OPEN, SEC_WPA, SEC_WPA2, SEC_WPA3 };
 
+static uint8_t sRoomBssid[6]; /* bssid of the last advertisement seen */
+static int sRoomBssidSet;
+static uint8_t sBeaconBssid[6];
+
 static void note_beacon(const uint8_t *dot11, ssize_t length)
 {
     if (length < 36) return;
+    /* a console's room hides its SSID: what identifies its access point is the BSSID, which the
+     * advertisement carries too, so keep that beacon and ignore the neighbours' */
+    memcpy(sBeaconBssid, dot11 + 16, 6);
     sBeaconSeen = 1;
     sBeaconChannel = sAdvChannel;
     int privacy = (dot11[34] | dot11[35] << 8) & 0x0010; /* capability: privacy bit */
@@ -1238,6 +1245,40 @@ static const char *security_name(int security)
     }
 }
 
+static int frequency_to_channel(unsigned freq)
+{
+    if (freq == 2484) return 14;
+    if (freq >= 2412 && freq <= 2472) return (int) (freq - 2407) / 5;
+    if (freq >= 4910 && freq <= 5825) return (int) (freq - 5000) / 5;
+    return 0;
+}
+
+/* The address a client would need, read from the radiotap header the driver prepends: without it
+ * "ch=0" was all we could say about a room we intend to join. */
+static int radiotap_channel(const uint8_t *frame, ssize_t length)
+{
+    if (length < 8) return 0;
+    unsigned headerLength = frame[2] | frame[3] << 8;
+    if (headerLength < 8 || headerLength > (unsigned) length) return 0;
+    uint32_t present = frame[4] | frame[5] << 8 | frame[6] << 16 | (uint32_t) frame[7] << 24;
+    int offset = 8;
+    for (int bit = 0; bit <= 3; ++bit) {
+        if (!(present & (1u << bit))) continue;
+        if (bit == 0) {                                  /* TSFT: 8 bytes, 8-byte aligned */
+            offset = (offset + 7) & ~7;
+            offset += 8;
+        } else if (bit == 1 || bit == 2) {                /* FLAGS, RATE: 1 byte each */
+            offset += 1;
+        } else {                                         /* CHANNEL: freq (u16) + flags (u16) */
+            offset = (offset + 1) & ~1;
+            if (offset + 4 > (int) length) return 0;
+            unsigned freq = frame[offset] | frame[offset + 1] << 8;
+            return frequency_to_channel(freq);
+        }
+    }
+    return 0;
+}
+
 static void sniff_frame(const uint8_t *frame, ssize_t length)
 {
     unsigned radiotap = frame[2] | frame[3] << 8;
@@ -1245,6 +1286,8 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
     if ((ssize_t) radiotap + 24 > length) return;
     const uint8_t *dot11 = frame + radiotap;
     if ((dot11[0] & 0x0c) != 0) return;                 /* not a management frame */
+    int frameChannel = radiotap_channel(frame, length);
+    if (frameChannel) sAdvChannel = frameChannel;
     ++sManagements;
     if ((dot11[0] & 0xf0) == 0x80) {                     /* beacon: proves the capture works */
         ++sBeacons;
@@ -1257,6 +1300,8 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
     if (bodyLength < 52) return;
     if (memcmp(body, kAdvMagic, 8)) return;
 
+    memcpy(sRoomBssid, dot11 + 16, 6);
+    sRoomBssidSet = 1;
     ++sAdvSeen;
     uint32_t crc = 0xffffffffu;
     for (ssize_t i = 0; i < bodyLength; ++i) {
@@ -1288,10 +1333,12 @@ static void sniff_report(void)
     printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
            sManagements, sBeacons, sProbes, sAdvSeen);
     if (sBeaconSeen) {
-        /* what an LDN client needs before it can even try: SSID, channel, security */
-        printf("sniff: AP vista ssid=%s ch=%d sicurezza=%s\n",
-               sBeaconSsid[0] ? sBeaconSsid : "-", sBeaconChannel,
-               security_name(sBeaconSecurity));
+        /* what an LDN client needs before it can even try: SSID, channel, security.
+         * Prefer the beacon of the room's own AP (same BSSID as the advertisement). */
+        int isRoom = sRoomBssidSet && !memcmp(sBeaconBssid, sRoomBssid, 6);
+        printf("sniff: AP %s%s ch=%d sicurezza=%s\n",
+               isRoom ? "della stanza " : "", sBeaconSsid[0] ? sBeaconSsid : "(ssid nascosto)",
+               sBeaconChannel, security_name(sBeaconSecurity));
     }
     if (sManagements == 0)
         printf("sniff: nessun frame ricevuto: la cattura non funziona (canale non sintonizzato)\n");

@@ -407,7 +407,13 @@ int main(int argc, char **argv)
         }
         int loaded = 0;
         const char *keysPath = find_keys(NULL, &loaded);
-        if (!loaded) fprintf(stderr, "ldndroid decode: chiavi non caricate (%s)\n", keysPath);
+        if (!loaded) {
+            /* the advertisement key is derived from the console's keys: without them nothing can
+             * be decrypted, and calling that "bad signature" sent us looking in the wrong place */
+            fprintf(stderr, "ldndroid decode: chiavi non caricate (%s) — la chiave "
+                            "dell'advertisement deriva da quelle della console\n", keysPath);
+            return 2;
+        }
         static char report[8192];
         if (!ldn_advert_decode_report(body, length, report, sizeof(report))) {
             fprintf(stderr, "ldndroid decode: non e' un advertisement LDN (firma assente)\n");
