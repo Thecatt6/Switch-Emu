@@ -45,12 +45,80 @@ static int attr_ok(const struct nlattr *a, int rem)
 
 static const void *attr_payload(const struct nlattr *a) { return (const char *) a + NLA_HDRLEN; }
 
+/* Connect results are not unicast: cfg80211 sends NL80211_CMD_CONNECT with
+ * genlmsg_multicast_netns(..., NL80211_MCGRP_MLME), so a socket that did not join the "mlme"
+ * group sees the ACK of the request and never the verdict. The group id is not a constant: it is
+ * looked up in the family description of "nl80211" through the generic netlink controller. */
+#define NL_CTRL_ID 0x10
+#define NL_CTRL_CMD_GETFAMILY 3
+#define NL_CTRL_ATTR_FAMILY_NAME 2
+#define NL_CTRL_ATTR_MCAST_GROUPS 7
+#define NL_MCAST_GRP_NAME 1
+#define NL_MCAST_GRP_ID 2
+
+static int nl_join_mlme_group(int fd)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        struct nlattr name;
+        char text[8];
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh));
+    request.nh.nlmsg_type = NL_CTRL_ID;
+    request.nh.nlmsg_flags = NLM_F_REQUEST;
+    request.nh.nlmsg_seq = 1;
+    request.gh.cmd = NL_CTRL_CMD_GETFAMILY;
+    request.gh.version = 1;
+    request.name.nla_type = NL_CTRL_ATTR_FAMILY_NAME;
+    request.name.nla_len = NLA_HDRLEN + 8;
+    memcpy(request.text, "nl80211", 8);
+    request.nh.nlmsg_len += NLA_ALIGN(request.name.nla_len);
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+
+    static char buffer[8192];
+    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+    if (got <= 0) return -errno;
+    int remaining = (int) got;
+    for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+         nh = NLMSG_NEXT(nh, remaining)) {
+        if (nh->nlmsg_type == NLMSG_ERROR || (int) nh->nlmsg_type < 16) continue;
+        int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+        for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN +
+                NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+             attr_ok(a, length); a = attr_next(a, &length)) {
+            if (attr_type(a) != NL_CTRL_ATTR_MCAST_GROUPS) continue;
+            int groupsRem;
+            for (const struct nlattr *g = attr_inner(a, &groupsRem); attr_ok(g, groupsRem);
+                 g = attr_next(g, &groupsRem)) {
+                int entryRem;
+                const char *name = NULL;
+                unsigned groupId = 0;
+                for (const struct nlattr *e = attr_inner(g, &entryRem); attr_ok(e, entryRem);
+                     e = attr_next(e, &entryRem)) {
+                    if (attr_type(e) == NL_MCAST_GRP_NAME) name = attr_payload(e);
+                    else if (attr_type(e) == NL_MCAST_GRP_ID && e->nla_len >= NLA_HDRLEN + 4)
+                        memcpy(&groupId, attr_payload(e), 4);
+                }
+                if (!name || !groupId || strcmp(name, "mlme")) continue;
+                if (setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &groupId,
+                               sizeof(groupId)) < 0)
+                    return -errno;
+                return 0;
+            }
+        }
+    }
+    return -ENOENT;
+}
+
 static int nl_open(void)
 {
     int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
     if (fd < 0) return -errno;
     struct timeval tv = {4, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    nl_join_mlme_group(fd);      /* best effort: without it connect results are invisible */
     return fd;
 }
 
