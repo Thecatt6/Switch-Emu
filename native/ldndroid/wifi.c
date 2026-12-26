@@ -867,17 +867,28 @@ static int monitor_setup(int fd, int family, struct MonitorSetup *setup)
         int ifindex = sysfs_ifindex(retype[i].name);
         if (!ifindex) continue;
         int previousType = -1;
-        if (nl_get_interface_type(fd, family, ifindex, &previousType) || previousType == NL80211_IFTYPE_MONITOR) {
-            /* already a monitor: nothing to convert, and nothing will be restored */
-            if (previousType == NL80211_IFTYPE_MONITOR) {
-                setup->kind = -1; /* borrowed */
-                setup->ifindex = ifindex;
-                snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
-                printf("monitor: %s è già in modalità monitor, la uso così\n", setup->name);
-                return 0;
+        if (nl_get_interface_type(fd, family, ifindex, &previousType)) previousType = -1;
+        if (previousType == NL80211_IFTYPE_MONITOR) {
+            /* A monitor vdev left over from an earlier run stays bound to nothing and captures
+             * no frame at all: reusing it is how a run silently measures zero. Cycle it through
+             * station and back, which re-binds it to the phy. */
+            printf("monitor: %s è rimasta in monitor da una run precedente — la riciclo\n",
+                   retype[i].name);
+            iface_flags(retype[i].name, 0, IFF_UP);
+            int error2 = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_STATION);
+            if (!error2) error2 = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_MONITOR);
+            if (error2) {
+                printf("monitor: riciclo di %s rifiutato (%s)\n", retype[i].name, strerror(-error2));
+                continue;
             }
-            previousType = NL80211_IFTYPE_STATION;
+            setup->kind = retype[i].kind;
+            setup->ifindex = ifindex;
+            snprintf(setup->name, sizeof(setup->name), "%s", retype[i].name);
+            setup->originalType = NL80211_IFTYPE_STATION;
+            printf("monitor: %s riciclata in monitor\n", setup->name);
+            return 0;
         }
+        if (previousType < 0) previousType = NL80211_IFTYPE_STATION;
         /* a type change requires the interface down */
         iface_flags(retype[i].name, 0, IFF_UP);
         if ((error = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_MONITOR))) {
@@ -902,6 +913,8 @@ static void monitor_teardown(int fd, int family, struct MonitorSetup *setup)
         /* NL80211_CMD_SET_INTERFACE needs the interface down: an up one is answered with EINVAL,
          * and a p2p0 left in monitor mode makes every later CMD_FRAME fail with ENETDOWN */
         iface_flags(setup->name, 0, IFF_UP);
+        if (setup->originalType == NL80211_IFTYPE_UNSPECIFIED)
+            setup->originalType = NL80211_IFTYPE_STATION; /* never restore "nothing" */
         int error = nl_set_interface_type(fd, family, setup->ifindex, setup->originalType);
         int raised = iface_flags(setup->name, IFF_UP, 0);
         printf("monitor: %s riportata al tipo %d (%s)%s\n", setup->name, setup->originalType,
