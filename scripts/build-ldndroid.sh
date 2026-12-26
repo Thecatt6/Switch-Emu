@@ -28,7 +28,7 @@ TEST_SOURCES="test_ldn_keys.c test_ldn_appdata.c test_ldn_pia_crypto.c test_ldn_
 test_ldn_pia_bridge.c"
 SOURCES="main.c dispatch.c ldn_wire.c transport.c wifi_probe.c wifi.c ldn_crypto.c ldn_keys.c \
 ldn_room.c ldn_appdata.c ldn_pia_crypto.c ldn_pia_message.c ldn_pia_link.c ldn_pia_session.c \
-ldn_pia_bridge.c ldn_selftest.c $TEST_SOURCES $ZSTD_SOURCES"
+ldn_pia_bridge.c ldn_selftest.c ldn_advert_real.c $TEST_SOURCES $ZSTD_SOURCES"
 # the vendored decoder only needs decompression, single-threaded, no legacy formats
 DEFS="-I. -DZSTD_LEGACY_SUPPORT=0 -DZSTD_MULTITHREAD=0 -DZSTD_DISABLE_ASM"
 

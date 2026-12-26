@@ -11,6 +11,8 @@ static const ldn_selftest_module kModules[] = {
     {"pia-crypto", "Pia datagram envelope, CRC32, zstd raw block + decoder", ldn_test_pia_crypto},
     {"pia-modules", "Pia messages, W frames and the tolerant session (cross-tested)", ldn_test_pia_modules},
     {"pia-bridge", "bridge: room datagrams <-> Pia session <-> W frames", ldn_test_pia_bridge},
+    {"advert-real", "advertisement captured from a real FRLG room (needs console keys)",
+     ldn_test_advert_real},
 };
 
 const ldn_selftest_module *ldn_selftest_modules(int *count)

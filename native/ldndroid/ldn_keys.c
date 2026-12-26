@@ -38,17 +38,22 @@ static const uint8_t kAdvertiseSeed[16] = {0x19, 0x18, 0x84, 0x74, 0x3e, 0x24, 0
 static const uint8_t kSessionSeed[16] = {0xf1, 0xe7, 0x01, 0x84, 0x19, 0xa8, 0x4f, 0x71,
                                          0x1d, 0xa7, 0x14, 0xc2, 0xcf, 0x91, 0x9c, 0x9c};
 
+/* Nintendo's key ladder: each step decrypts a *source* block WITH the running key, so the
+ * running key is the AES key and the source is the data. The first version of this function had
+ * the two swapped (and the last step encrypting instead of decrypting), which produced
+ * advertisements no console could ever decrypt: measured against a real FRLG advertisement
+ * captured from the air, see test_ldn_advert_real.c. */
 int ldn_keys_derive(int protocol, const uint8_t *data, size_t len, int advertise, uint8_t out[16])
 {
     int slot = protocol == 1 ? 2 : 3;
     if (!s_have[slot] || !s_have[0] || !s_have[1]) return 0;
     uint8_t key[16], stage[16];
-    ldn_aes128_ecb(s_keys[slot], s_keys[0], key, 1);
-    ldn_aes128_ecb(key, advertise ? kAdvertiseSeed : kSessionSeed, stage, 1);
-    ldn_aes128_ecb(stage, s_keys[1], key, 1);
+    ldn_aes128_ecb(s_keys[0], s_keys[slot], key, 1);          /* AES(master).decrypt(kek source) */
+    ldn_aes128_ecb(advertise ? kAdvertiseSeed : kSessionSeed, key, stage, 1);
+    ldn_aes128_ecb(s_keys[1], stage, key, 1);                 /* AES(stage).decrypt(kg source) */
     uint8_t digest[32];
     ldn_sha256(data, len, digest);
-    ldn_aes128_ecb(key, digest, out, 0);
+    ldn_aes128_ecb(digest, key, out, 1);                      /* AES(key).decrypt(sha256[:16]) */
     memset(key, 0, sizeof(key));
     memset(stage, 0, sizeof(stage));
     return 1;
