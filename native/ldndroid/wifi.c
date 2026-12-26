@@ -2355,6 +2355,171 @@ static int join_watch_packets(const char *ifname, unsigned ethertype, int second
     return frames;
 }
 
+/* The two wiphy flags that decide, before a single line of driver code runs, which CONNECT shape
+ * cfg80211 is even willing to build: ATTR_PMK exists only for a driver that offloads the 4-way
+ * handshake, and the netlink control port only for a driver that implements tx_control_port.
+ * Both are advertised in the EXT_FEATURES bitmap of GET_WIPHY, so they can be read instead of
+ * guessed from an errno. Indices from include/uapi/linux/nl80211.h (v5.10). */
+#define LDN_EXT_4WAY_HANDSHAKE_STA_PSK 15
+#define LDN_EXT_CONTROL_PORT_OVER_NL80211 26
+
+static int nl_get_ext_features(int fd, int family, int ifindex, uint8_t *out, int max)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t attrs[16];
+    } request;
+    memset(out, 0, (size_t) max);
+    memset(&request, 0, sizeof(request));
+    size_t offset = 0;
+    put_attr_u32(request.attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    request.nh.nlmsg_len = (unsigned) NLMSG_LENGTH(sizeof(request.gh) + offset);
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST;
+    request.gh.cmd = NL80211_CMD_GET_WIPHY;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+    static char buffer[8192];
+    ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+    if (got <= 0) return -EIO;
+    int remaining = (int) got;
+    for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+         nh = NLMSG_NEXT(nh, remaining)) {
+        if (nh->nlmsg_type == NLMSG_ERROR) {
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            return err->error ? err->error : -ENOENT;
+        }
+        int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+        for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh + NLMSG_HDRLEN +
+                NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+             attr_ok(a, length); a = attr_next(a, &length)) {
+            if (attr_type(a) != NL80211_ATTR_EXT_FEATURES) continue;
+            int len = (int) (a->nla_len - NLA_HDRLEN);
+            if (len > max) len = max;
+            memcpy(out, attr_payload(a), (size_t) len);
+            return len;
+        }
+    }
+    return -ENOENT;
+}
+
+/* iw counts the bits of the bitmap from the least significant one of each byte. */
+static int nl_ext_feature_isset(const uint8_t *features, int length, int index)
+{
+    if (index / 8 >= length) return 0;
+    return (features[index / 8] >> (index % 8)) & 1;
+}
+
+/* Directed scan of one SSID on one channel. The room hides its SSID in the beacon, so only a
+ * probe request that names it makes the AP answer with the real bytes; without this the connect
+ * carries an SSID that never entered the driver's scan cache, and fullmac drivers refuse that
+ * before touching the air. */
+static int nl_trigger_scan_for(int fd, int family, int ifindex, const char *ssid, unsigned freq)
+{
+    uint8_t attrs[256];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    size_t ssidsAt = offset;
+    struct nlattr ssids = {0, (unsigned short) (NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED)};
+    memcpy(attrs + offset, &ssids, sizeof(ssids));
+    offset += NLA_HDRLEN;
+    size_t ssidLength = strlen(ssid);
+    if (ssidLength > 32) ssidLength = 32;
+    put_attr_buf(attrs, &offset, 0, ssid, ssidLength);
+    ssids.nla_len = (unsigned short) (offset - ssidsAt);
+    memcpy(attrs + ssidsAt, &ssids, sizeof(ssids));
+    if (freq) {
+        size_t freqsAt = offset;
+        struct nlattr freqs = {0, (unsigned short) (NL80211_ATTR_SCAN_FREQUENCIES | NLA_F_NESTED)};
+        memcpy(attrs + offset, &freqs, sizeof(freqs));
+        offset += NLA_HDRLEN;
+        put_attr_u32(attrs, &offset, 0, freq);
+        freqs.nla_len = (unsigned short) (offset - freqsAt);
+        memcpy(attrs + freqsAt, &freqs, sizeof(freqs));
+    }
+    return nl_command(fd, family, NL80211_CMD_TRIGGER_SCAN, attrs, offset);
+}
+
+/* What the scan cache holds for one BSSID: frequency, privacy bit and the SSID as the driver
+ * stored it. A hidden BSS is normally cached with an empty SSID, which is exactly the mismatch a
+ * fullmac connect can trip over. */
+struct JoinBss {
+    unsigned freq;
+    int privacy;
+    char ssid[33];
+};
+
+static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct JoinBss *out)
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh));
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.gh.cmd = NL80211_CMD_GET_SCAN;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return 0;
+    static char buffer[131072];
+    int found = 0;
+    for (;;) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) break;
+        int remaining = (int) got;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        for (; NLMSG_OK(nh, (unsigned) remaining); nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type == NLMSG_DONE) return found;
+            if (nh->nlmsg_type == NLMSG_ERROR) return found;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length)) {
+                if (attr_type(a) != NL80211_ATTR_BSS) continue;
+                unsigned freq = 0, capability = 0;
+                const uint8_t *seen = NULL, *ies = NULL;
+                size_t iesLength = 0;
+                int bssRem;
+                for (const struct nlattr *b = attr_inner(a, &bssRem); attr_ok(b, bssRem);
+                     b = attr_next(b, &bssRem)) {
+                    switch (attr_type(b)) {
+                    case NL80211_BSS_FREQUENCY:
+                        if (b->nla_len >= NLA_HDRLEN + 4) memcpy(&freq, attr_payload(b), 4);
+                        break;
+                    case NL80211_BSS_BSSID:
+                        if (b->nla_len >= NLA_HDRLEN + 6) seen = attr_payload(b);
+                        break;
+                    case NL80211_BSS_CAPABILITY:
+                        if (b->nla_len >= NLA_HDRLEN + 2) memcpy(&capability, attr_payload(b), 2);
+                        break;
+                    case NL80211_BSS_INFORMATION_ELEMENTS:
+                        ies = attr_payload(b);
+                        iesLength = (size_t) (b->nla_len - NLA_HDRLEN);
+                        break;
+                    default:
+                        break;
+                    }
+                }
+                if (!freq || !seen || memcmp(seen, bssid, 6)) continue;
+                memset(out, 0, sizeof(*out));
+                out->freq = freq;
+                out->privacy = (int) ((capability >> 4) & 1);
+                if (ies && iesLength >= 2 && ies[0] == 0 && ies[1] <= 32) {
+                    size_t len = ies[1];
+                    if (2 + len > iesLength) len = iesLength - 2;
+                    memcpy(out->ssid, ies + 2, len);
+                    out->ssid[len] = 0;
+                }
+                found = 1;
+            }
+        }
+        if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return found;
+    }
+    return found;
+}
+
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
               unsigned freq, int seconds, int plain, const uint8_t *pmk)
 {
@@ -2370,9 +2535,53 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     }
     iface_flags(ifname, IFF_UP, 0);
 
+    /* Read the wiphy's capabilities first: a PMK that cfg80211 will not carry, and a netlink
+     * control port that does not exist, both turn the run into a test of nothing. */
+    uint8_t ext[16];
+    int extLength = nl_get_ext_features(fd, family, ifindex, ext, (int) sizeof(ext));
+    int pmkOffload = extLength > 0 &&
+                     nl_ext_feature_isset(ext, extLength, LDN_EXT_4WAY_HANDSHAKE_STA_PSK);
+    int netlinkPort = extLength > 0 &&
+                      nl_ext_feature_isset(ext, extLength, LDN_EXT_CONTROL_PORT_OVER_NL80211);
+    if (extLength > 0)
+        printf("join: wiphy: PMK al firmware %s, control port via netlink %s\n",
+               pmkOffload ? "si" : "no", netlinkPort ? "si" : "no");
+    else
+        printf("join: wiphy: ext features non leggibili (%s), provo comunque\n",
+               strerror(-extLength));
+    if (pmk && !pmkOffload) {
+        printf("join: --eapol impossibile su questa radio: cfg80211 costruisce ATTR_PMK solo per "
+               "un driver che offloada il 4-way (ext feature 15), qui non c'e' e la richiesta "
+               "muore con EINVAL prima del driver. Vado avanti senza PMK\n");
+        pmk = NULL;
+    }
+
+    /* Put the room in the scan cache with its real SSID before asking to associate. */
+    int scanError = nl_trigger_scan_for(fd, family, ifindex, ssid, freq);
+    if (scanError && scanError != -EBUSY)
+        printf("join: TRIGGER_SCAN %s\n", strerror(-scanError));
+    struct JoinBss bss;
+    memset(&bss, 0, sizeof(bss));
+    int cached = 0;
+    for (int attempt = 0; attempt < 8 && !cached; ++attempt) {
+        usleep(400000);          /* the scan runs on another thread: poll the cache */
+        cached = nl_scan_lookup(fd, family, bssid, &bss);
+    }
+    if (cached) {
+        printf("join: cache: ssid=\"%s\" %u MHz privacy=%s\n", bss.ssid, bss.freq,
+               bss.privacy ? "si" : "no");
+        if (!freq) freq = bss.freq;
+        if (strcmp(bss.ssid, ssid))
+            printf("join: cache: la stanza e' in cache con un SSID diverso da quello richiesto\n");
+    } else {
+        printf("join: cache: BSS assente dopo la scan diretta (provo lo stesso)\n");
+    }
+
     uint8_t host[6];
     memcpy(host, bssid, 6);
-    int overNl = 1, sawAck = 0;
+    int overNl = extLength > 0 ? netlinkPort : 1, sawAck = 0;
+    if (extLength > 0 && !netlinkPort)
+        printf("join: control port via netlink assente sul wiphy, uso quella classica\n");
     int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain, pmk);
     if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
     if (error == -EOPNOTSUPP && !sawAck) {
