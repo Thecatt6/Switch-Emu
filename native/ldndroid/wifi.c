@@ -2157,6 +2157,96 @@ static const uint8_t kRsnElement[] = {
     12, 0                           /* capabilities */
 };
 
+/* CONNECT for a room: RSN IE + PRIVACY + control port on the LDN ethertype. Two variants,
+ * because CONTROL_PORT_OVER_NL80211 is answered with EOPNOTSUPP unless the wiphy advertises
+ * NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211 and implements tx_control_port; without it the
+ * control port still exists on the legacy path, where the frames go through the netdev. */
+static int join_connect(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
+                        const char *ssid, int overNl)
+{
+    uint8_t attrs[640];
+    size_t off = 0;
+    put_attr_u32(attrs, &off, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    if (freq) put_attr_u32(attrs, &off, NL80211_ATTR_WIPHY_FREQ, freq);
+    put_attr_buf(attrs, &off, NL80211_ATTR_MAC, bssid, 6);
+    put_attr_buf(attrs, &off, NL80211_ATTR_SSID, ssid, strlen(ssid));
+    put_attr_u32(attrs, &off, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
+    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &off, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
+    put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
+    put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
+    put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT);
+    put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
+    if (overNl) put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
+    put_attr_flag(attrs, &off, NL80211_ATTR_SOCKET_OWNER);
+
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t payload[640];
+    } request;
+    memset(&request, 0, sizeof(request));
+    memcpy(request.payload, attrs, off);
+    request.nh.nlmsg_len = (unsigned) NLMSG_LENGTH(sizeof(request.gh) + off);
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = NL80211_CMD_CONNECT;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+
+    for (int waited = 0; waited < 15; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        static char buffer[8192];
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) continue;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type != NLMSG_ERROR) continue;
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            return err->error < 0 ? err->error : 0;
+        }
+    }
+    return -ETIMEDOUT;
+}
+
+/* Legacy control port: the frames are ordinary packets of the interface, so a packet socket on
+ * the LDN ethertype both receives them and sends them. */
+static int join_watch_packets(const char *ifname, int seconds)
+{
+    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(0x88b7));
+    if (fd < 0) return -errno;
+    struct sockaddr_ll address;
+    memset(&address, 0, sizeof(address));
+    address.sll_family = AF_PACKET;
+    address.sll_protocol = htons(0x88b7);
+    address.sll_ifindex = ifindex;
+    if (bind(fd, (struct sockaddr *) &address, sizeof(address))) {
+        int error = -errno;
+        close(fd);
+        return error;
+    }
+    int frames = 0;
+    for (int waited = 0; waited < seconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) continue;
+        uint8_t frame[2048];
+        ssize_t got = recv(fd, frame, sizeof(frame), 0);
+        if (got <= 14) continue;
+        ++frames;
+        printf("join: frame 0x88b7 (%zd B):", got);
+        for (ssize_t i = 14; i < got && i < 14 + 48; ++i) printf(" %02x", frame[i]);
+        printf("%s\n", got > 14 + 48 ? " …" : "");
+        fflush(stdout);
+    }
+    close(fd);
+    return frames;
+}
+
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
               unsigned freq, int seconds)
 {
@@ -2172,104 +2262,36 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     }
     iface_flags(ifname, IFF_UP, 0);
 
-    uint8_t attrs[640];
-    size_t off = 0;
-    put_attr_u32(attrs, &off, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
-    if (freq) put_attr_u32(attrs, &off, NL80211_ATTR_WIPHY_FREQ, freq);
-    put_attr_buf(attrs, &off, NL80211_ATTR_MAC, bssid, 6);
-    put_attr_buf(attrs, &off, NL80211_ATTR_SSID, ssid, strlen(ssid));
-    put_attr_u32(attrs, &off, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
-    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
-    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
-    put_attr_u32(attrs, &off, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
-    put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
-    put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
-    put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT);
-    put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
-    put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
-    put_attr_flag(attrs, &off, NL80211_ATTR_SOCKET_OWNER);
-
-    struct {
-        struct nlmsghdr nh;
-        struct genlmsghdr gh;
-        uint8_t payload[640];
-    } request;
-    memset(&request, 0, sizeof(request));
-    memcpy(request.payload, attrs, off);
-    request.nh.nlmsg_len = (unsigned) NLMSG_LENGTH(sizeof(request.gh) + off);
-    request.nh.nlmsg_type = (unsigned short) family;
-    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-    request.gh.cmd = NL80211_CMD_CONNECT;
-    request.gh.version = 1;
-    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) {
-        int error = -errno;
-        close(fd);
-        return error;
-    }
-    printf("join: CONNECT inviato (SSID %.32s, %u MHz, RSN CCMP/PSK, control port 0x88b7)\n",
-           ssid, freq);
-    fflush(stdout);
-
-    int error = -ETIMEDOUT;
-    for (int waited = 0; waited < 15; ++waited) {
-        struct pollfd pfd = {fd, POLLIN, 0};
-        if (poll(&pfd, 1, 1000) <= 0) continue;
-        static char buffer[8192];
-        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-        if (got <= 0) continue;
-        int remaining = (int) got;
-        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
-             nh = NLMSG_NEXT(nh, remaining)) {
-            if (nh->nlmsg_type != NLMSG_ERROR) continue;
-            const struct nlmsgerr *err = NLMSG_DATA(nh);
-            error = err->error < 0 ? err->error : 0;
-        }
-        if (!error) break;
+    int error = join_connect(fd, family, ifindex, bssid, freq, ssid, 1);
+    int overNl = 1;
+    if (error == -EOPNOTSUPP) {
+        printf("join: percorso netlink rifiutato (il wiphy non espone la feature), uso quello "
+               "classico\n");
+        error = join_connect(fd, family, ifindex, bssid, freq, ssid, 0);
+        overNl = 0;
     }
     if (error) {
         printf("join: CONNECT fallito (%s)\n", strerror(-error));
         close(fd);
         return error;
     }
-    printf("join: associato. Installo il data key LDN come chiave CCMP\n");
+    printf("join: associato (%s). Installo il data key LDN come chiave CCMP\n",
+           overNl ? "control port via netlink" : "control port classica");
+
     int error0 = join_new_key(fd, family, ifindex, bssid, 0, key);
     int error1 = join_new_key(fd, family, ifindex, NULL, 1, key);
     printf("join: NEW_KEY indice 0 (host) %s, indice 1 (broadcast) %s\n",
            error0 ? strerror(-error0) : "ok", error1 ? strerror(-error1) : "ok");
     fflush(stdout);
-
-    int frames = 0;
-    for (int waited = 0; waited < seconds; ++waited) {
-        struct pollfd pfd = {fd, POLLIN, 0};
-        if (poll(&pfd, 1, 1000) <= 0) continue;
-        static char buffer[8192];
-        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
-        if (got <= 0) continue;
-        int remaining = (int) got;
-        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
-             nh = NLMSG_NEXT(nh, remaining)) {
-            if (nh->nlmsg_type == NLMSG_ERROR || (int) nh->nlmsg_type < 16) continue;
-            const struct genlmsghdr *gh = NLMSG_DATA(nh);
-            if (gh->cmd != NL80211_CMD_CONTROL_PORT_FRAME) continue;
-            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
-            const uint8_t *frame = NULL;
-            size_t frameLength = 0;
-            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
-                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
-                 attr_ok(a, length); a = attr_next(a, &length))
-                if (attr_type(a) == NL80211_ATTR_FRAME) {
-                    frame = attr_payload(a);
-                    frameLength = (size_t) (a->nla_len - NLA_HDRLEN);
-                }
-            if (!frame) continue;
-            ++frames;
-            printf("join: frame 0x88b7 (%zu B):", frameLength);
-            for (size_t i = 0; i < frameLength && i < 48; ++i) printf(" %02x", frame[i]);
-            printf("%s\n", frameLength > 48 ? " …" : "");
-            fflush(stdout);
-        }
+    if (!overNl) {
+        int frames = join_watch_packets(ifname, seconds);
+        printf("join: %d frame LDN in %d s (percorso classico)\n", frames, seconds);
+        close(fd);
+        return frames > 0 ? 0 : -ENODATA;
     }
+    int seen = 0;
+    control_port_watch(fd, seconds, &seen);
     close(fd);
-    printf("join: %d frame LDN ricevuti in %d s\n", frames, seconds);
-    return frames ? 0 : -ENODATA;
+    printf("join: %d frame LDN in %d s (percorso netlink)\n", seen, seconds);
+    return seen > 0 ? 0 : -ENODATA;
 }
