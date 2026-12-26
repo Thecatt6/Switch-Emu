@@ -537,6 +537,27 @@ int main(int argc, char **argv)
         printf("iface: %s ora tipo=%d (%s)\n", argv[2], type, wifi_iface_type_name(type));
         return 0;
     }
+    if (argc >= 5 && !strcmp(argv[1], "assoc")) {
+        /* assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N]
+         * the BSSID comes from `scan` (transmitter of the advertisement), the SSID and the
+         * passphrase from `netpass`: this is the same association Android refuses to attempt on
+         * a hidden AP, done through nl80211 instead of the network selection. */
+        uint8_t mac[6];
+        if (sscanf(argv[2], "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &mac[0], &mac[1], &mac[2], &mac[3],
+                   &mac[4], &mac[5]) != 6) {
+            printf("assoc: bssid non valido, atteso aa:bb:cc:dd:ee:ff\n");
+            return 1;
+        }
+        const char *ifname = argc > 5 && argv[5][0] != '-' ? argv[5] : "wlan0";
+        int seconds = 8;
+        for (int i = 5; i < argc; ++i)
+            if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[i + 1]);
+        int result = wifi_assoc(ifname, mac, argv[3], argv[4], seconds);
+        if (!result)
+            printf("assoc: ora serve un indirizzo: ip addr add 169.254.15.2/16 dev %s && "
+                   "ping -c 2 169.254.15.1\n", ifname);
+        return result ? 1 : 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
         /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
          * answer for a given command? "drvcmd wlan0 GETBAND" is the cheapest sanity check. */
@@ -614,6 +635,9 @@ int main(int argc, char **argv)
             "uso: ldndroid probe | ldndroid aptest | ldndroid selftest [modulo]\n"
             "       | ldndroid keys [--keys FILE] | ldndroid scan [--seconds N] [--channel C]\n"
             "       | ldndroid decode <hex dell'advertisement>\n"
+            "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N]\n"
+            "  assoc: associazione alla stanza via nl80211 (CMD_CONNECT con la PSK), senza\n"
+            "         passare dalla selezione di rete di Android: esito = associazione + 4-way\n"
             "  scan --follow: non cambia canale, ascolta quello corrente (utile mentre la\n"
             "             stanza e' in onda: la radio e' gia' sintonizzata)\n"
             "       | ldndroid host [--channel N] [--name X]\n"

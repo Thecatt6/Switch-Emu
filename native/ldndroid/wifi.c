@@ -1808,3 +1808,173 @@ int wifi_scan_rooms(struct WifiRoom *out, int max)
 }
 
 int wifi_last_scan_networks(void) { return sNetworks; }
+
+/* ---------------- client role: associate to the room ourselves ----------------
+ *
+ * Android's network selection only ever looks at scan results, and the room's AP has a null
+ * SSID in its beacon and does not answer directed probes, so it can never be selected through
+ * the framework. nl80211 does not have that restriction: CMD_CONNECT takes the BSSID (which we
+ * took from the advertisement) and the passphrase, and cfg80211 reports success only after the
+ * driver completed association *and* the 4-way handshake — which makes it a passphrase test.
+
+ * WLAN cipher/AKM suite identifiers (linux/ieee80211.h); the uapi nl80211.h does not define
+ * them and pulling in the kernel header is not an option here. */
+#define LDN_CIPHER_CCMP 0x000fac04u
+#define LDN_AKM_PSK 0x000fac02u
+#define LDN_WPA_VERSION_1 0x1u
+
+/* GET_SCAN dump, looking for one BSSID: the beacon is broadcast, so the entry exists even
+ * though its SSID is empty. Returns the frequency, or 0 when the BSS was not seen yet. */
+static unsigned assoc_find_freq(int fd, int family, const uint8_t bssid[6])
+{
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+    } request;
+    memset(&request, 0, sizeof(request));
+    request.nh.nlmsg_len = NLMSG_LENGTH(sizeof(request.gh));
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.gh.cmd = NL80211_CMD_GET_SCAN;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return 0;
+
+    static char buffer[131072];
+    unsigned found = 0;
+    for (;;) {
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) break;
+        int remaining = (int) got;
+        struct nlmsghdr *nh = (struct nlmsghdr *) buffer;
+        for (; NLMSG_OK(nh, (unsigned) remaining); nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type == NLMSG_DONE) return found;
+            if (nh->nlmsg_type == NLMSG_ERROR) return found;
+            int length = (int) NLMSG_PAYLOAD(nh, (int) sizeof(struct genlmsghdr));
+            for (const struct nlattr *a = (const struct nlattr *) ((const char *) nh +
+                    NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct genlmsghdr)));
+                 attr_ok(a, length); a = attr_next(a, &length)) {
+                if (attr_type(a) != NL80211_ATTR_BSS) continue;
+                unsigned freq = 0;
+                const uint8_t *seen = NULL;
+                int bssRem;
+                for (const struct nlattr *b = attr_inner(a, &bssRem); attr_ok(b, bssRem);
+                     b = attr_next(b, &bssRem)) {
+                    if (attr_type(b) == NL80211_BSS_FREQUENCY && b->nla_len >= NLA_HDRLEN + 4)
+                        memcpy(&freq, attr_payload(b), 4);
+                    else if (attr_type(b) == NL80211_BSS_BSSID && b->nla_len >= NLA_HDRLEN + 6)
+                        seen = attr_payload(b);
+                }
+                if (freq && seen && !memcmp(seen, bssid, 6)) found = freq;
+            }
+        }
+        if ((nh->nlmsg_flags & NLM_F_MULTI) == 0) return found;
+    }
+    return found;
+}
+
+/* CMD_CONNECT: the driver does the association and the 4-way; the reply is the verdict. */
+static int assoc_connect(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
+                         const char *ssid, const char *passphrase, int waitSeconds)
+{
+    uint8_t attrs[512];
+    size_t offset = 0;
+    put_attr_u32(attrs, &offset, NL80211_ATTR_IFINDEX, (uint32_t) ifindex);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WIPHY_FREQ, freq);
+    put_attr_buf(attrs, &offset, NL80211_ATTR_MAC, bssid, 6);
+    put_attr_buf(attrs, &offset, NL80211_ATTR_SSID, ssid, strlen(ssid));
+    put_attr_u32(attrs, &offset, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_WPA_VERSIONS, LDN_WPA_VERSION_1);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
+    put_attr_u32(attrs, &offset, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
+    /* the passphrase travels in NL80211_ATTR_PMK: for CMD_CONNECT that attribute is the PSK
+     * used by a driver that offloads the 4-way (NL80211_EXT_FEATURE_4WAY_HANDSHAKE_STA_PSK) */
+    put_attr_buf(attrs, &offset, NL80211_ATTR_PMK, passphrase, strlen(passphrase));
+
+    struct {
+        struct nlmsghdr nh;
+        struct genlmsghdr gh;
+        uint8_t payload[512];
+    } request;
+    memset(&request, 0, sizeof(request));
+    memcpy(request.payload, attrs, offset);
+    request.nh.nlmsg_len = (unsigned) NLMSG_LENGTH(sizeof(request.gh) + offset);
+    request.nh.nlmsg_type = (unsigned short) family;
+    request.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    request.gh.cmd = NL80211_CMD_CONNECT;
+    request.gh.version = 1;
+    if (send(fd, &request, request.nh.nlmsg_len, 0) < 0) return -errno;
+
+    /* the reply arrives when the connect work finishes: association plus handshake, so allow it
+     * several seconds. Events (scan results) may interleave and are skipped. */
+    static char buffer[8192];
+    for (int waited = 0; waited < waitSeconds; ++waited) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        int ready = poll(&pfd, 1, 1000);
+        if (ready < 0) return -errno;
+        if (!ready) continue;
+        ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) return -errno;
+        int remaining = (int) got;
+        for (struct nlmsghdr *nh = (struct nlmsghdr *) buffer; NLMSG_OK(nh, (unsigned) remaining);
+             nh = NLMSG_NEXT(nh, remaining)) {
+            if (nh->nlmsg_type != NLMSG_ERROR) continue;
+            const struct nlmsgerr *err = NLMSG_DATA(nh);
+            return err->error < 0 ? err->error : 0;
+        }
+    }
+    return -ETIMEDOUT;
+}
+
+int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid, const char *passphrase,
+               int scanSeconds)
+{
+    if (!ssid || strlen(ssid) < 1 || strlen(ssid) > 32) return -EINVAL;
+    if (!passphrase || strlen(passphrase) < 8 || strlen(passphrase) > 63) return -EINVAL;
+    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
+    if (!ifindex) return -ENODEV;
+    int fd = nl_open();
+    if (fd < 0) return fd;
+    int family = nl_resolve(fd);
+    if (family < 0) {
+        close(fd);
+        return family;
+    }
+    int type = -1;
+    if (!nl_get_interface_type(fd, family, ifindex, &type) && type != NL80211_IFTYPE_STATION) {
+        iface_flags(ifname, 0, IFF_UP);
+        int error = nl_set_interface_type(fd, family, ifindex, NL80211_IFTYPE_STATION);
+        printf("assoc: interfaccia non station (tipo %d), cambio rifiutato %s\n", type,
+               error ? strerror(-error) : "no");
+    }
+    iface_flags(ifname, IFF_UP, 0);
+
+    unsigned freq = 0;
+    for (int attempt = 0; attempt < scanSeconds && !freq; ++attempt) {
+        int error = nl_trigger_scan(fd, family);
+        if (error) printf("assoc: TRIGGER_SCAN %s\n", strerror(-error));
+        usleep(1000 * 1000);
+        freq = assoc_find_freq(fd, family, bssid);
+    }
+    if (!freq) {
+        printf("assoc: %02x%02x%02x%02x%02x%02x non compare fra i BSS visti: nessun tentativo\n",
+               bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+        close(fd);
+        return -ENOENT;
+    }
+    printf("assoc: BSS %02x%02x%02x%02x%02x%02x a %u MHz, provo la passphrase\n",
+           bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5], freq);
+    fflush(stdout);
+
+    int error = assoc_connect(fd, family, ifindex, bssid, freq, ssid, passphrase, 20);
+    close(fd);
+    if (!error) {
+        printf("assoc: CONNECT riuscito: associazione e 4-way completati, la passphrase e' giusta\n");
+        return 0;
+    }
+    printf("assoc: CONNECT fallito (%s, %d)\n", strerror(-error), error);
+    if (error == -EOPNOTSUPP || error == -EINVAL)
+        printf("assoc: il driver rifiuta l'offload del 4-way con una PSK in chiaro: da qui serve "
+               "il 4-way in userspace (EAPOL + NEW_KEY), non CMD_CONNECT\n");
+    return error;
+}
