@@ -1174,6 +1174,23 @@ static const uint8_t kAdvMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0x01, 0
 static int sAdvSeen, sAdvChannel;
 static uint32_t sAdvCrc;
 static int sBeacons, sProbes, sManagements;
+/* Probe bookkeeping: a hidden AP never shows up in a passive scan, the only way the phone can
+ * find the room is a directed probe request answered by the AP. These counters answer exactly
+ * that question: did we ask, and did the room answer? */
+static int sProbeResps, sProbeRespsRoom, sProbesDirected;
+static char sProbeAsked[6][33];
+static int sProbeAskedCount;
+static char sRoomSsidHex[33];
+
+static void remember_probe_ssid(const char *ssid)
+{
+    if (!ssid[0]) return;
+    for (int i = 0; i < sProbeAskedCount; ++i)
+        if (!strcmp(sProbeAsked[i], ssid)) return;
+    if (sProbeAskedCount >= 6) return;
+    snprintf(sProbeAsked[sProbeAskedCount], sizeof(sProbeAsked[0]), "%s", ssid);
+    ++sProbeAskedCount;
+}
 
 static void hex_into(char *out, size_t cap, const uint8_t *data, size_t length)
 {
@@ -1350,7 +1367,51 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
         ++sBeacons;
         note_beacon(dot11, length - (ssize_t) radiotap);
     }
-    if ((dot11[0] & 0xf0) == 0x40) ++sProbes;            /* probe request: someone is scanning */
+    if ((dot11[0] & 0xf0) == 0x40) {                     /* probe request: someone is asking */
+        ++sProbes;
+        /* probe requests have no fixed parameters: the IEs start right after the header */
+        ssize_t iesLength = length - (ssize_t) radiotap - 24;
+        const uint8_t *ies = dot11 + 24;
+        for (ssize_t offset = 0; offset + 2 <= iesLength; ) {
+            unsigned tag = ies[offset], tagLength = ies[offset + 1];
+            if (offset + 2 + tagLength > iesLength) break;
+            if (tag == 0 && tagLength) {                 /* directed probe: names a specific SSID */
+                char ssid[33] = "";
+                size_t n = tagLength < 32 ? tagLength : 32;
+                memcpy(ssid, ies + offset + 2, n);
+                ssid[n] = 0;
+                ++sProbesDirected;
+                remember_probe_ssid(ssid);
+            }
+            offset += 2 + tagLength;
+        }
+    }
+    if ((dot11[0] & 0xf0) == 0x50) {                     /* probe response: the AP answered */
+        ++sProbeResps;
+        ssize_t iesLength = length - (ssize_t) radiotap - 36;
+        const uint8_t *ies = dot11 + 36;                 /* 24 header + 12 fixed */
+        char ssid[33] = "";
+        for (ssize_t offset = 0; offset + 2 <= iesLength; ) {
+            unsigned tag = ies[offset], tagLength = ies[offset + 1];
+            if (offset + 2 + tagLength > iesLength) break;
+            if (tag == 0) {
+                size_t n = tagLength < 32 ? tagLength : 32;
+                memcpy(ssid, ies + offset + 2, n);
+                ssid[n] = 0;
+            }
+            offset += 2 + tagLength;
+        }
+        if (sRoomBssidSet && !memcmp(dot11 + 10, sRoomBssid, 6)) {
+            ++sProbeRespsRoom;
+            if (sProbeRespsRoom == 1) {
+                printf("sniff: LA STANZA HA RISPOSTO a una probe request: bssid=%02x%02x%02x%02x%02x%02x "
+                       "ssid=%.32s%s\n",
+                       dot11[10], dot11[11], dot11[12], dot11[13], dot11[14], dot11[15], ssid,
+                       sRoomSsidHex[0] && !strcmp(ssid, sRoomSsidHex) ? " (uguale a quello annunciato)" : "");
+                fflush(stdout);
+            }
+        }
+    }
     if ((dot11[0] & 0xf0) != 0xd0) return;               /* not an action frame */
     const uint8_t *body = dot11 + 24;
     ssize_t bodyLength = length - (ssize_t) radiotap - 24;
@@ -1377,6 +1438,7 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
     unsigned scene = (unsigned)(body[22] << 8) | body[23];
     char ssid[33];
     hex_into(ssid, sizeof(ssid), body + 28, 16);
+    snprintf(sRoomSsidHex, sizeof(sRoomSsidHex), "%s", ssid);
     printf("LDN_ADV ch=%d bssid=%02x%02x%02x%02x%02x%02x len=%zd version=%u enc=%u size=%u\n",
            sAdvChannel, dot11[10], dot11[11], dot11[12], dot11[13], dot11[14], dot11[15],
            bodyLength, body[44], body[45], (unsigned)(body[46] << 8) | body[47]);
@@ -1387,8 +1449,17 @@ static void sniff_frame(const uint8_t *frame, ssize_t length)
 
 static void sniff_report(void)
 {
-    printf("sniff: %d management (%d beacon, %d probe request), %d advertisement LDN distinti\n",
-           sManagements, sBeacons, sProbes, sAdvSeen);
+    printf("sniff: %d management (%d beacon, %d probe request, %d probe response), "
+           "%d advertisement LDN distinti\n",
+           sManagements, sBeacons, sProbes, sProbeResps, sAdvSeen);
+    if (sProbesDirected) {
+        printf("sniff: %d probe request dirette (con SSID):", sProbesDirected);
+        for (int i = 0; i < sProbeAskedCount; ++i) printf(" %.32s", sProbeAsked[i]);
+        printf("\n");
+    }
+    if (sRoomBssidSet && !sProbeRespsRoom && sProbesDirected)
+        printf("sniff: la stanza NON ha risposto alle probe dirette: il suo AP non si fa trovare "
+               "con una scansione, quindi il framework non potra' mai selezionarlo.\n");
     if (!sManagements) {
         /* the driver's monitor vdev occasionally comes up attached to nothing: without a single
          * frame the run proves nothing, so say what to do instead of leaving it ambiguous */
@@ -1440,6 +1511,8 @@ int wifi_sniff_own_adv(unsigned seconds)
     struct timeval tv = {0, 200 * 1000};
     setsockopt(packet, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     sAdvSeen = sBeacons = sProbes = sManagements = 0;
+    sProbeResps = sProbeRespsRoom = sProbesDirected = 0;
+    sProbeAskedCount = 0;
     sAdvCrc = 0;
     sBeaconSeen = 0;
     sApCount = 0;
@@ -1517,6 +1590,8 @@ int wifi_sniff_adv(unsigned seconds, int channel)
     sAdvSeen = 0;
     sAdvCrc = 0;
     sBeacons = sProbes = sManagements = 0;
+    sProbeResps = sProbeRespsRoom = sProbesDirected = 0;
+    sProbeAskedCount = 0;
     sBeaconSeen = 0;
     sApCount = 0;
     static uint8_t buffer[8192];
