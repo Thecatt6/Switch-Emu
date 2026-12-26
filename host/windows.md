@@ -13,8 +13,32 @@ se non lo si vuole.
 | **macchina virtuale** | intatto | ❌ una VM non passa through una scheda PCIe | ✅ | nessuno |
 
 La VM è la strada comoda **solo con un dongle USB in passthrough** (VirtualBox e VMware lo fanno;
-Hyper-V no). WSL2 invece non è utilizzabile per questo scopo: non vede l'interfaccia Wi-Fi del PC,
-non ha `nl80211` e non può possedere la radio — è una rete NAT, non una scheda.
+Hyper-V no).
+
+## WSL non è una quarta strada
+
+WSL2 è una macchina virtuale leggera: non fa passthrough di dispositivi PCIe, quindi **la scheda
+Wi-Fi interna non esiste proprio** dal lato Linux. Nessuna modalità di rete la cambia: la
+"networking mode mirrored" di Windows 11 inoltra gli indirizzi IP, non il controllo della radio;
+dal lato WSL non c'è nessun `phy` da dare a `nl80211`, e `iw dev` risponde semplicemente che
+`nl80211` non c'è.
+
+Un **dongle USB** invece si può passare con `usbipd-win` (`usbipd bind` + `usbipd attach --wsl`),
+ma questo riporta il problema al punto di partenza: serve comprare il dongle, e spesso serve anche
+un kernel WSL ricompilato perché la pila wireless (`cfg80211`/`mac80211` e il driver del dongle)
+non è garantita nel kernel predefinito. Se il dongle c'è, tanto vale usarlo da Windows con `ldnd`
+o da un Linux vero: WSL aggiunge solo un livello.
+
+### A cosa serve WSL, allora
+
+A due cose utili e oneste:
+
+- **costruire e provare il nostro codice** su un PC Windows senza dual boot
+  (`sh scripts/build-ldndroid.sh --host`, self-test compresi);
+- **esercitare la logica del demone senza radio** con `mac80211_hwsim`, che crea radio simulate
+  dentro il kernel: `modprobe mac80211_hwsim radios=2`, poi due interfacce che si vedono fra loro.
+  Non arriva nessuna Switch, ma i percorsi di associazione, installazione chiavi e control port si
+  possono far girare davvero — è così che si testa `join` prima di avere l'hardware giusto.
 
 Consiglio pratico: **live USB** per la prima prova (dieci minuti, zero rischi, dice subito se la
 scheda interna va bene), poi dual boot o VM + dongle per il lavoro continuato.
