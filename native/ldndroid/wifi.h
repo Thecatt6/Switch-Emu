@@ -79,7 +79,7 @@ int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid,
                const char *passphrase, int scanSeconds, unsigned freqHint);
 int wifi_eapol_watch(const char *ifname, int seconds);
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
-              unsigned freq, int seconds);
+              unsigned freq, int seconds, int plain);
 /* set only by --force: allows the destructive channel ladder (down wlan0, disable Wi-Fi) */
 extern int sAllowChannelLadder;
 const char *wifi_iface_type_name(int type);

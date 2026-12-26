@@ -596,15 +596,16 @@ int main(int argc, char **argv)
         }
         const char *ifname = argc > 5 && argv[5][0] != '-' ? argv[5] : "wlan0";
         unsigned freq = 0;
-        int seconds = 12;
+        int seconds = 12, plain = 0;
         for (int i = 5; i < argc; ++i) {
+            if (!strcmp(argv[i], "--plain")) plain = 1;
             if (!strcmp(argv[i], "--channel") && i + 1 < argc) {
                 int channel = atoi(argv[i + 1]);
                 if (channel >= 1 && channel <= 13) freq = 2412 + 5 * (unsigned) (channel - 1);
             }
             if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[i + 1]);
         }
-        return wifi_join(ifname, mac, argv[3], key, freq, seconds) ? 1 : 0;
+        return wifi_join(ifname, mac, argv[3], key, freq, seconds, plain) ? 1 : 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "drvcmd")) {
         /* transport probe: is qcacld's driver-command ioctl reachable at all, and what does it
@@ -687,6 +688,8 @@ int main(int argc, char **argv)
             "       | ldndroid decode <hex dell'advertisement>\n"
             "       | ldndroid assoc <bssid> <ssid> <passphrase> [ifname] [--seconds N] [--channel C]\n"
             "       | ldndroid join <bssid> <ssid> <data-key-hex> [ifname] [--channel C] [--seconds N]\n"
+            "  --plain: associazione aperta, senza RSN ne' privacy (qcacld rifiuta una PSK\n"
+            "           senza PMK: status 1025)\n"
             "  join: la stanza non ha authenticator: si entra installando il data key LDN come\n"
             "        chiave CCMP e parlando sulla control port 0x88b7 (il canale dati del LDN)\n"
             "  assoc: associazione alla stanza via nl80211 (CMD_CONNECT con la PSK), senza\n"

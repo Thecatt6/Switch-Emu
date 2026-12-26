@@ -2229,7 +2229,7 @@ static const uint8_t kRsnElement[] = {
  * because CONTROL_PORT_OVER_NL80211 is answered with EOPNOTSUPP unless the wiphy advertises
  * NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211 and implements tx_control_port. */
 static int join_send(int fd, int family, int ifindex, const uint8_t bssid[6], unsigned freq,
-                     const char *ssid, int overNl)
+                     const char *ssid, int overNl, int plain)
 {
     uint8_t attrs[640];
     size_t off = 0;
@@ -2238,11 +2238,16 @@ static int join_send(int fd, int family, int ifindex, const uint8_t bssid[6], un
     put_attr_buf(attrs, &off, NL80211_ATTR_MAC, bssid, 6);
     put_attr_buf(attrs, &off, NL80211_ATTR_SSID, ssid, strlen(ssid));
     put_attr_u32(attrs, &off, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
-    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
-    put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
-    put_attr_u32(attrs, &off, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
-    put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
-    put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
+    /* qcacld completes the 4-way in firmware and refuses a PSK association that carries no PMK
+     * (status 1025), so on this chip the room can only be entered openly: no RSN, no privacy,
+     * and the protocol's own channel on the control port. */
+    if (!plain) {
+        put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, LDN_CIPHER_CCMP);
+        put_attr_u32(attrs, &off, NL80211_ATTR_CIPHER_SUITE_GROUP, LDN_CIPHER_CCMP);
+        put_attr_u32(attrs, &off, NL80211_ATTR_AKM_SUITES, LDN_AKM_PSK);
+        put_attr_buf(attrs, &off, NL80211_ATTR_IE, kRsnElement, sizeof(kRsnElement));
+        put_attr_flag(attrs, &off, NL80211_ATTR_PRIVACY);
+    }
     put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT);
     put_attr_buf(attrs, &off, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, "\xb7\x88", 2);
     if (overNl) put_attr_flag(attrs, &off, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
@@ -2347,7 +2352,7 @@ static int join_watch_packets(const char *ifname, int seconds)
 }
 
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
-              unsigned freq, int seconds)
+              unsigned freq, int seconds, int plain)
 {
     if (!ssid || !*ssid || strlen(ssid) > 32) return -EINVAL;
     int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
@@ -2364,14 +2369,18 @@ int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, cons
     uint8_t host[6];
     memcpy(host, bssid, 6);
     int overNl = 1, sawAck = 0;
-    int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl);
+    int error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain);
     if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
     if (error == -EOPNOTSUPP && !sawAck) {
         printf("join: percorso netlink rifiutato (il wiphy non espone la feature), uso quello "
                "classico\n");
         overNl = 0;
-        error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl);
+        error = join_send(fd, family, ifindex, bssid, freq, ssid, overNl, plain);
         if (!error) error = join_wait_result(fd, family, 15, host, &sawAck);
+    }
+    if (error == -ECONNREFUSED) {           /* the reason was already printed with its status */
+        close(fd);
+        return error;
     }
     if (error) {
         printf("join: nessun evento CONNECT con esito (%s)%s\n", strerror(-error),
