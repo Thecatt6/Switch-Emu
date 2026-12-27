@@ -19,8 +19,9 @@ ti diverti a montare moduli, non come primo tentativo.
 Il binario lo costruisce **la CI**, dove il compilatore c'è già e dove i self-test devono comunque
 passare. Non serve compilare né sul PC né nel live.
 
-1. GitHub → **Actions** → run più recente del workflow *Build Android APK* → sezione **Artifacts**
-   → scaricare **`ldndroid-linux-x86_64-static`** (zip, ~1.3 MB);
+1. GitHub → **Actions** → run più recente del workflow ***Daemon (host + static)*** (quello veloce,
+   senza APK) → sezione **Artifacts** → scaricare **`ldndroid-linux-x86_64-static`**
+   (zip, ~620 KB); l'APK ha il suo workflow separato, che parte solo a mano;
 2. scompattarlo **sullo stick**, che sia FAT32/ext4 non importa, e renderlo eseguibile
    (`chmod +x ldndroid` — su FAT32 non c'è il bit di esecuzione, quindi da lì va lanciato con `sh`
    oppure copiato prima su una partizione Linux);
