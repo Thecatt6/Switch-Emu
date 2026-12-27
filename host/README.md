@@ -19,15 +19,17 @@ i due non si toccano.
 
 | macchina | scheda | driver Linux | verdetto |
 |---|---|---|---|
-| **IdeaPad Flex 5 14ABR8** (82XX, AMD Barcelo) | MediaTek **MT7921** (PCI `14c3:7961`, M.2 Wi-Fi 6) | `mt7921e` → `mt76` (mac80211) | ✅ **è questa la macchina da usare**; serve kernel ≥ 5.12 e il firmware MediaTek |
+| **IdeaPad 14ABR8** (AMD Barcelo-R) | MediaTek **MT7921** (PCI `14c3:7961`) nelle unità documentate; Realtek **RTL8852BE** in alcune | `mt7921e` → `mt76`, oppure `rtw89` | ✅ **è questa la macchina da usare**: entrambe le schede possibili sono mac80211, quindi nessun acquisto. Serve kernel ≥ 5.16 per `rtw89` (Debian 12 ne ha 6.1) |
 | Lenovo Yoga 920 13IKB (80Y7) | Atheros/Qualcomm **QCA6174** nelle unità recensite; alcune configurazioni hanno Intel 8265 | `ath10k_pci` (fullmac) oppure `iwlwifi` | ❌ nel caso QCA6174: quattro fasi nel firmware, come il telefono |
 
 L'MT7921 è stato visto in esercizio con `driver: mt7921e` su un probe Linux della stessa macchina
-(HW probe `d11250217c`, kernel 6.5). Il Yoga 920 è una scommessa: se monta QCA6174 è inutile, se
-monta 8265 è ottimo — ma l'IdeaPad lo batte senza discussioni.
+(HW probe `d11250217c`, kernel 6.5). Le famiglie `IKB` (Kaby Lake, 2017-18) sono invece un testa o
+croce: la stessa sigla esce con Intel 3165/8265 (`iwlwifi`, ✅) o con Qualcomm QCA9377/QCA6174
+(`ath10k`, ❌) — quindi il modello, da solo, lì non basta.
 
-Nota firmware: su Debian/antiX il firmware MediaTek sta in `firmware-misc-nonfree`; se manca,
-`dmesg` dirà `Direct firmware load for mediatek/WIFI_MT7921... failed`.
+Nota firmware: MediaTek sta in `firmware-misc-nonfree`, Realtek in `firmware-realtek`; se manca,
+`dmesg` dirà `Direct firmware load for mediatek/WIFI_MT7921... failed` oppure
+`rtw_8822be: Firmware download failed`.
 
 ## Perché è una directory separata
 
