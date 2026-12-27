@@ -73,6 +73,10 @@ typedef struct {
     int rxDatagrams, rxDecryptFail, rxDecompressFail, rxBadMessage, rxDuplicates;
     int txDatagrams, txQueued, txRetries, txDropped;
     int rxProtocol10, rxProtocolOther, lastErrorTextSet;
+    /* first protocol-10 payload seen (hex dumped once by the bridge, for the field test) */
+    uint8_t firstPayload[32];
+    int firstPayloadLength;
+    int firstPayloadSet;
     char lastError[96];
 } ldn_pia_session;
 

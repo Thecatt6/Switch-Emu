@@ -1,0 +1,42 @@
+name: Daemon (host + static)
+
+# The fast one: no Android SDK, no NDK, no Gradle, no submodule. It builds the daemon for the host,
+# runs every self-test module and publishes the static x86_64 binary that a live USB runs
+# (host/live-usb.md). Every push goes through here: the work happens on a branch of this repo, so a
+# pull_request trigger would only run the same commit twice.
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+concurrency:
+  group: daemon-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build for the host and run every module
+        run: |
+          ./scripts/build-ldndroid.sh --host
+          ./native/ldndroid/bin/host/ldndroid selftest
+
+      - name: Static build (the one a live USB runs)
+        run: |
+          LDND_STATIC=1 ./scripts/build-ldndroid.sh --host
+          ldd native/ldndroid/bin/host/ldndroid 2>&1 | grep -q "not a dynamic executable"
+          ./native/ldndroid/bin/host/ldndroid selftest
+          ls -l native/ldndroid/bin/host/ldndroid
+          sha256sum native/ldndroid/bin/host/ldndroid
+
+      - name: Upload the static daemon (x86_64, runs on any Linux)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ldndroid-linux-x86_64-static
+          path: native/ldndroid/bin/host/ldndroid
+          if-no-files-found: error
+          retention-days: 90

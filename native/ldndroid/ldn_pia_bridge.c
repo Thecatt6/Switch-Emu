@@ -41,7 +41,8 @@ static void log_line(const char *format, ...)
     va_start(ap, format);
     vsnprintf(line, sizeof(line), format, ap);
     va_end(ap);
-    ldn_wire_send_line("%s", line);
+    /* one copy only: the wire prints to stdout when it is not connected */
+    if (ldn_wire_active()) ldn_wire_send_line("%s", line);
     fprintf(stderr, "%s\n", line);
 }
 
@@ -132,10 +133,30 @@ void ldn_pia_bridge_tick(void)
 
 static void *thread_main(void *user)
 {
+    long lastStatus = now_ms();
+    int firstShown = 0;
     (void)user;
     while (!stopping) {
         ldn_pia_bridge_tick();
         usleep(20 * 1000);
+        /* a line every 10 s: during a field test the counters are the only way to know
+         * whether the console is really talking Pia */
+        long t = now_ms();
+        if (session.firstPayloadSet && !firstShown) {
+            char hex[2 * sizeof(session.firstPayload) + 1];
+            int used = 0;
+            firstShown = 1;
+            for (int i = 0; i < session.firstPayloadLength; ++i)
+                used += snprintf(hex + used, sizeof(hex) - (size_t)used, "%02x",
+                                 session.firstPayload[i]);
+            log_line("PIA primo payload dalla console (%d B): %s", session.firstPayloadLength, hex);
+        }
+        if (t - lastStatus >= 10000) {
+            char status[560];
+            lastStatus = t;
+            ldn_pia_bridge_status(status, sizeof(status));
+            log_line("PIA %s", status);
+        }
     }
     return NULL;
 }

@@ -133,6 +133,14 @@ int ldn_pia_session_datagram_in(ldn_pia_session *s, const char *sourceIp, const 
         if (chunk > LDN_PIA_LINK_MAX) chunk = LDN_PIA_LINK_MAX;
         memcpy(s->pending[s->pendingCount], message->payload, (size_t)chunk);
         s->pendingLength[s->pendingCount] = chunk;
+        if (!s->firstPayloadSet) {
+            /* the first thing the game sends is the interesting one in a field test */
+            s->firstPayloadSet = 1;
+            s->firstPayloadLength = chunk > (int)sizeof(s->firstPayload)
+                                        ? (int)sizeof(s->firstPayload)
+                                        : chunk;
+            memcpy(s->firstPayload, message->payload, (size_t)s->firstPayloadLength);
+        }
         ++s->pendingCount;
         ++queued;
     }

@@ -155,6 +155,83 @@ int ldn_test_keys(void)
         }
     }
 
+    /* same room, advertisement declared plain: the layout moves (hash at 0x28, data at 0x48)
+     * and the size grows by 16. Titles that never enabled AES-GCM only accept this one. */
+    int plainLen = ldn_advert_encode_ex(&net, (uint8_t[4]){1, 2, 3, 4}, 1, adv, sizeof(adv), work,
+                                        sizeof(work));
+    if (plainLen != len + 16) {
+        ++fails;
+        printf("FAIL advert-plain-length (%d vs %d)\n", plainLen, len + 16);
+    } else {
+        printf("ok advert-plain-length (%d bytes)\n", plainLen);
+    }
+    if (adv[45] != 1 || memcmp(adv, "\x7f\x00\x22\xaa\x04\x00\x01\x01", 8)) {
+        ++fails;
+        printf("FAIL advert-plain-header\n");
+    } else {
+        printf("ok advert-plain-header (encryption type 1)\n");
+    }
+    /* the clear-text data starts right after the 32-byte hash */
+    if (memcmp(adv + 84, net.random, 16) || memcmp(adv + 84, net.random, 8)) {
+        ++fails;
+        printf("FAIL advert-plain-data\n");
+    } else {
+        printf("ok advert-plain-data (server random in chiaro a 0x48)\n");
+    }
+    /* hash is the SHA-256 of the payload with the hash field zeroed */
+    {
+        uint8_t copy[1536];
+        uint8_t digest[32];
+        memcpy(copy, adv, (size_t) plainLen);
+        memcpy(digest, adv + 52, 32);
+        memset(copy + 52, 0, 32);
+        uint8_t expected[32];
+        ldn_sha256(copy, (size_t) plainLen, expected);
+        if (memcmp(digest, expected, 32)) {
+            ++fails;
+            printf("FAIL advert-plain-hash\n");
+        } else {
+            printf("ok advert-plain-hash (SHA-256 sul payload con hash azzerato)\n");
+        }
+    }
+
+    /* the decoder must read back what the encoder produced: that is what will be pointed at a
+     * real console's advertisement */
+    {
+        /* adv currently holds the plain advertisement: decoding it exercises the hash path */
+        static char report[4096];
+        int plainOk = ldn_advert_decode_report(adv, (size_t) plainLen, report, sizeof(report));
+        if (!plainOk || !strstr(report, "hash: valido")) {
+            ++fails;
+            printf("FAIL advert-decode-plain\n%s\n", report);
+        } else {
+            printf("ok advert-decode-plain (hash verificato, campi letti)\n");
+        }
+        uint8_t gcm[1536];
+        int gcmLen = ldn_advert_encode(&net, (uint8_t[4]){1, 2, 3, 4}, gcm, sizeof(gcm), work,
+                                       sizeof(work));
+        int ok = gcmLen > 0 ? ldn_advert_decode_report(gcm, (size_t) gcmLen, report,
+                                                       sizeof(report)) : 0;
+        if (!ok) {
+            ++fails;
+            printf("FAIL advert-decode\n");
+        } else {
+            int good = strstr(report, "commid=0123456789abcdef") && strstr(report, "scene=4660") &&
+                       strstr(report, "app data: 8 B") &&
+                       strstr(report, "4150504441544121") /* APPDATA! */ &&
+                       strstr(report, "gcm: decifrato") && strstr(report, "name=\"TestHost\"");
+            if (!good) {
+                ++fails;
+                printf("FAIL advert-decode-fields\n%s\n", report);
+            } else {
+                printf("ok advert-decode (commid, scena, membro, app data, GCM)\n");
+            }
+        }
+    }
+
+    /* the placeholder keys above are ours, not the console's: leave the keyring as we found it,
+     * so `selftest all` does not make the next module decrypt a real advert with them */
+    ldn_keys_clear();
     return fails;
 }
 

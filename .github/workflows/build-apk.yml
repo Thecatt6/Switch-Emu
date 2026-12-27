@@ -1,8 +1,9 @@
 name: Build Android APK
 
+# Manual only: this is the slow one (Android SDK, NDK, Gradle, ~10 min) and it is needed only
+# when the app itself changes. The daemon has its own workflow (daemon.yml), which runs on every
+# push and produces the static binary the live USB uses.
 on:
-  push:
-    branches: ['**']
   workflow_dispatch:
 
 concurrency:

@@ -22,6 +22,7 @@
 
 #include "ldn_keys.h"
 #include "wifi.h"
+static void copy_source_mac(const uint8_t fallback[6], uint8_t out[6]);
 
 #define PIA_PORT 12345
 #define HOSTAPD_CONF "/data/local/tmp/ldn-hostapd.conf"
@@ -52,6 +53,7 @@ static struct {
     int channel, appVersion, maximum, subnet;
     char ip[16], hostName[33];
     uint32_t advNonce;
+    int advType, addr3Broadcast, ldnVersion, advTxMonitor, advTxVendor;
     int visible;         /* broadcast the SSID: easier for phone tests, hidden for a Switch */
     long lastStatusMs;
     unsigned advOk, advFail;   /* advertisement frames accepted/rejected by the driver */
@@ -151,7 +153,7 @@ static void rebuild_net(void)
     ldn_network_t *n = &room.net;
     memset(n, 0, sizeof(*n));
     n->protocol = 3;
-    n->version = 4;
+    n->version = room.ldnVersion ? room.ldnVersion : 4;
     n->channel = room.channel;
     n->security = 1;
     n->policy = 0;
@@ -195,7 +197,8 @@ static void reencode(void)
     nonce4[2] = (uint8_t)(room.advNonce >> 8);
     nonce4[3] = (uint8_t)room.advNonce;
     static uint8_t work[1536];
-    int n = ldn_advert_encode(&room.net, nonce4, room.adv, sizeof(room.adv), work, sizeof(work));
+    int n = ldn_advert_encode_ex(&room.net, nonce4, room.advType, room.adv, sizeof(room.adv), work,
+                                 sizeof(work));
     room.advLen = n > 0 ? (size_t)n : 0;
     /* switchbrew 23.5.0: ldn's SendActionFrame accepts 0x1..0x500 bytes; the driver adds
      * our 24-byte 802.11 header, so the room must stay under that or it is dropped */
@@ -642,26 +645,59 @@ static void send_advertisement(void)
     frame[1] = 0x00;
     frame[2] = frame[3] = 0;
     memcpy(frame + 4, kBroadcast, 6);
-    memcpy(frame + 10, room.apMac, 6);
-    memcpy(frame + 16, room.apMac, 6); /* addr3 = BSSID of the room */
+    copy_source_mac(room.apMac, frame + 10);
+    /* addr3: the room's BSSID (correct 802.11) or broadcast (what GB-Link's ESP32 sends).
+     * Kept selectable because "the console ignores it" is invisible from our side. */
+    memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
     memcpy(frame + 24, room.adv, room.advLen);
     /* the AP's own channel: drivers want it spelled out for management TX */
     unsigned freq = 2407 + 5 * (unsigned) room.channel;
-    int error = wifi_send_frame(frame, 24 + room.advLen, freq);
+    /* CMD_FRAME on this chip accepts the frame and never puts it on the air (measured with the
+     * sniffer: 0 advertisements while 137 beacons were captured). The monitor interface does
+     * transmit, so it is a selectable path. */
+    /* the vendor path takes the payload only: the driver prepends the 802.11 header and uses
+     * the interface MAC as addr2, so the header built above is bypassed there */
+    int error = room.advTxVendor ? wifi_vendor_send_action("wlan0", room.adv, room.advLen,
+                                                           room.channel, room.apMac)
+              : room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+                                  : wifi_send_frame(frame, 24 + room.advLen, freq);
     if (error < 0) {
         if (!room.advFail++) /* first failure only: the loop repeats 10x a second */
             emit("LDN_ROOM_ERROR ADV_SEND %d (%s) — il driver rifiuta l'advertisement "
                  "(le varianti provate sono stampate come LDN_FRAME variant …)",
                  error, strerror(error < 0 ? -error : error));
     } else {
-        if (!room.advOk) /* first frame on the air: which attribute set worked */
-            emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
+        if (!room.advOk && !room.advTxMonitor) { /* first frame on the air: which path worked */
+            if (room.advTxVendor) emit("LDN_ROOM adv path=vendor (SENDACTIONFRAME, dwell 100 ms)");
+            else emit("LDN_ROOM adv path=%s", wifi_send_frame_path_name());
+        }
         ++room.advOk;
     }
 }
 
 /* any L2 frame from a non-host MAC means a station is on the air: immediate feedback
  * (a phone shows up as soon as it sends its first DHCP/ARP frame) */
+static void copy_source_mac(const uint8_t fallback[6], uint8_t out[6])
+{
+    /* addr2 must be the address of the interface that carries CMD_FRAME: cfg80211 and the driver
+     * both validate it, and a P2P device has its own MAC. Read once, then cached. */
+    const char *iface = wifi_tx_iface();
+    if (!iface || !strcmp(iface, "wlan0")) {
+        memcpy(out, fallback, 6);
+        return;
+    }
+    static char cachedFor[32];
+    static uint8_t cached[6];
+    if (strcmp(cachedFor, iface)) {
+        if (wifi_iface_mac(iface, cached) != 0) {
+            memcpy(out, fallback, 6);
+            return;
+        }
+        snprintf(cachedFor, sizeof(cachedFor), "%s", iface);
+    }
+    memcpy(out, cached, 6);
+}
+
 static void note_station(const uint8_t src[6])
 {
     int slot = find_station(src);
@@ -814,6 +850,11 @@ int ldn_room_start(const ldn_room_config_t *cfg)
     room.channel = cfg->channel;
     room.appVersion = cfg->app_version ? cfg->app_version : LDN_FRLG_APP_VERSION;
     room.maximum = cfg->maximum ? cfg->maximum : LDN_FRLG_MAX_MEMBERS;
+    room.advType = cfg->adv_type ? cfg->adv_type : 3;
+    room.addr3Broadcast = cfg->addr3_broadcast;
+    room.ldnVersion = cfg->ldn_version;
+    room.advTxMonitor = cfg->adv_tx_monitor;
+    room.advTxVendor = cfg->adv_tx_vendor;
     if (room.maximum > LDN_MAX_MEMBERS) room.maximum = LDN_MAX_MEMBERS;
     snprintf(room.hostName, sizeof(room.hostName), "%s",
              cfg->host_name ? cfg->host_name : "LDNDROID");
@@ -850,6 +891,8 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         return -ENODEV;
     }
 
+    /* from here on this interface hosts the room: a scan must never retype it */
+    wifi_protect_interface("wlan0");
     /* radio: framework off, no monitor residue, our AP up */
     run_cmd("svc wifi disable");
     usleep(400 * 1000);
@@ -894,6 +937,60 @@ int ldn_room_start(const ldn_room_config_t *cfg)
         return -EIO;
     }
     emit("LDN_ROOM started adv=%zu bytes app_data=%d", room.advLen, room.appDataLen);
+    return 0;
+}
+
+size_t ldn_room_adv_frame(uint8_t *out, size_t cap)
+{
+    if (!room.running || !out || !room.advLen || 24 + room.advLen > cap) return 0;
+    memset(out, 0, 24);
+    out[0] = 0xd0;
+    memset(out + 4, 0xff, 6);
+    memcpy(out + 10, room.apMac, 6);
+    memcpy(out + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
+    memcpy(out + 24, room.adv, room.advLen);
+    return 24 + room.advLen;
+}
+
+static unsigned read_tx_packets(void)
+{
+    FILE *f = fopen("/sys/class/net/wlan0/statistics/tx_packets", "r");
+    unsigned value = 0;
+    if (!f) return 0;
+    if (fscanf(f, "%u", &value) != 1) value = 0;
+    fclose(f);
+    return value;
+}
+
+int ldn_room_adv_probe(int count, unsigned *delta)
+{
+    if (!room.running || !room.advLen) return -ENODEV;
+    if (count < 1) count = 1;
+    if (count > 1000) count = 1000;
+    unsigned freq = 2407 + 5 * (unsigned) room.channel;
+    /* flush a short settling window so the beacons already in flight do not pollute the count */
+    usleep(20 * 1000);
+    unsigned before = read_tx_packets();
+    int accepted = 0, lastError = 0;
+    for (int i = 0; i < count; ++i) {
+        uint8_t frame[24 + sizeof(room.adv)];
+        memset(frame, 0, 24);
+        frame[0] = 0xd0;
+        memset(frame + 4, 0xff, 6);
+        memcpy(frame + 10, room.apMac, 6);
+        memcpy(frame + 16, room.addr3Broadcast ? kBroadcast : room.apMac, 6);
+        memcpy(frame + 24, room.adv, room.advLen);
+        int error = room.advTxVendor ? wifi_vendor_send_action("wlan0", room.adv, room.advLen,
+                                                               room.channel, room.apMac)
+                  : room.advTxMonitor ? wifi_monitor_tx(frame, 24 + room.advLen)
+                                      : wifi_send_frame(frame, 24 + room.advLen, freq);
+        if (error < 0) lastError = error;
+        else ++accepted;
+    }
+    usleep(20 * 1000);
+    unsigned after = read_tx_packets();
+    if (delta) *delta = after >= before ? after - before : 0;
+    if (accepted < count) return lastError ? lastError : -EIO;
     return 0;
 }
 

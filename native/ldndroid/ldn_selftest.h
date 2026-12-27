@@ -15,6 +15,8 @@ int ldn_test_appdata(void);
 int ldn_test_pia_crypto(void);
 int ldn_test_pia_modules(void);
 int ldn_test_pia_bridge(void);
+/* decodes an advertisement captured from a real console (skipped without console keys) */
+int ldn_test_advert_real(void);
 
 typedef struct {
     const char *name;

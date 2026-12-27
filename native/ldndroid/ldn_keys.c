@@ -20,6 +20,15 @@ int ldn_keys_store(const char *name, const uint8_t value[16])
     return -1;
 }
 
+/* Drops every stored key. The self-tests use it: a module that installs placeholder keys must
+ * give the keyring back empty, otherwise the next module sees keys that are not the console's
+ * and fails on a decryption that was never going to work. */
+void ldn_keys_clear(void)
+{
+    memset(s_keys, 0, sizeof(s_keys));
+    memset(s_have, 0, sizeof(s_have));
+}
+
 void ldn_keys_status(int *kek, int *gen, int *master00, int *master12)
 {
     if (kek) *kek = s_have[0];
@@ -38,17 +47,22 @@ static const uint8_t kAdvertiseSeed[16] = {0x19, 0x18, 0x84, 0x74, 0x3e, 0x24, 0
 static const uint8_t kSessionSeed[16] = {0xf1, 0xe7, 0x01, 0x84, 0x19, 0xa8, 0x4f, 0x71,
                                          0x1d, 0xa7, 0x14, 0xc2, 0xcf, 0x91, 0x9c, 0x9c};
 
+/* Nintendo's key ladder: each step decrypts a *source* block WITH the running key, so the
+ * running key is the AES key and the source is the data. The first version of this function had
+ * the two swapped (and the last step encrypting instead of decrypting), which produced
+ * advertisements no console could ever decrypt: measured against a real FRLG advertisement
+ * captured from the air, see test_ldn_advert_real.c. */
 int ldn_keys_derive(int protocol, const uint8_t *data, size_t len, int advertise, uint8_t out[16])
 {
     int slot = protocol == 1 ? 2 : 3;
     if (!s_have[slot] || !s_have[0] || !s_have[1]) return 0;
     uint8_t key[16], stage[16];
-    ldn_aes128_ecb(s_keys[slot], s_keys[0], key, 1);
-    ldn_aes128_ecb(key, advertise ? kAdvertiseSeed : kSessionSeed, stage, 1);
-    ldn_aes128_ecb(stage, s_keys[1], key, 1);
+    ldn_aes128_ecb(s_keys[0], s_keys[slot], key, 1);          /* AES(master).decrypt(kek source) */
+    ldn_aes128_ecb(advertise ? kAdvertiseSeed : kSessionSeed, key, stage, 1);
+    ldn_aes128_ecb(s_keys[1], stage, key, 1);                 /* AES(stage).decrypt(kg source) */
     uint8_t digest[32];
     ldn_sha256(data, len, digest);
-    ldn_aes128_ecb(key, digest, out, 0);
+    ldn_aes128_ecb(digest, key, out, 1);                      /* AES(key).decrypt(sha256[:16]) */
     memset(key, 0, sizeof(key));
     memset(stage, 0, sizeof(stage));
     return 1;
@@ -59,6 +73,19 @@ static const uint8_t kNetworkSeed[64] = {
     0x08, 0xa7, 0x81, 0x89, 0x5c, 0xbf, 0x78, 0xf7, 0x20, 0xd7, 0x8b, 0x85, 0xa5, 0x75, 0x84, 0xa9,
     0x96, 0x65, 0xd2, 0x37, 0x79, 0x7b, 0x2a, 0x41, 0xdd, 0xef, 0x14, 0x06, 0x3e, 0xc2, 0x8d, 0x25,
     0x91, 0x43, 0xaf, 0x78, 0x32, 0xfb, 0x3c, 0xbc, 0xf2, 0x75, 0x9c, 0xbf, 0xbd, 0xc8, 0x1d, 0x8c};
+
+/* The Wi-Fi link of an LDN room is protected with the *data* key of the session, derived from
+ * the server random plus the room password (kinnay/LDN: derive_data_key). The access point's
+ * SSID is the hex of the 16 network id bytes, and this key is what a client must present. */
+int ldn_keys_data_key(const uint8_t serverRandom[16], const uint8_t *password, size_t passwordLen,
+                      int protocol, uint8_t out[16])
+{
+    uint8_t material[16 + 128];
+    if (!serverRandom || passwordLen > sizeof(material) - 16) return 0;
+    memcpy(material, serverRandom, 16);
+    if (passwordLen) memcpy(material + 16, password, passwordLen);
+    return ldn_keys_derive(protocol, material, 16 + passwordLen, 0, out);
+}
 
 int ldn_keys_network(const ldn_network_t *net, uint8_t out[16])
 {
@@ -99,6 +126,16 @@ static const uint8_t kAdvHeaderMagic[8] = {0x7f, 0x00, 0x22, 0xaa, 0x04, 0x00, 0
 int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t *out, size_t cap,
                       uint8_t *work, size_t work_cap)
 {
+    return ldn_advert_encode_ex(net, nonce4, 3, out, cap, work, work_cap);
+}
+
+/* `encType` 3 = AES-GCM (tag at 0x28, data at 0x38) as GB-Link sends it; 1 = plain (SHA-256 at
+ * 0x28, data at 0x48), the layout a title that never enabled AES-GCM expects. The console is
+ * told which one it is by the byte at 0x21 (payload-relative), so this is a switch, not a
+ * guess we have to bake in. */
+int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int encType,
+                         uint8_t *out, size_t cap, uint8_t *work, size_t work_cap)
+{
     if (net->protocol != 3) return -1;
     int count = net->member_count;
     if (count < 1 || count > LDN_MAX_MEMBERS) return -1;
@@ -106,7 +143,9 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
 
     int app_at = 40 + 48 * count;
     int length = app_at + 2 + net->app_data_len;
-    if ((size_t)length > work_cap || (size_t)(68 + length) > cap) return -1;
+    int header = encType == 3 ? 68 : 84;          /* GCM: 16-byte tag; plain: 32-byte hash */
+    if (encType != 3 && encType != 1) return -1;
+    if ((size_t)length > work_cap || (size_t)(header + length) > cap) return -1;
     uint8_t *plain = work;
     memset(plain, 0, (size_t)length);
     memcpy(plain, net->random, 16);
@@ -135,9 +174,17 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
     memset(out + 8, 0, 4);
     memcpy(out + 12, net->id, 32);
     out[44] = (uint8_t)net->version;
-    out[45] = 3;
+    out[45] = (uint8_t)encType;
     wb16(out + 46, (uint16_t)length);
     memcpy(out + 48, nonce4, 4);
+
+    if (encType == 1) {
+        /* plain: data in the clear at 0x48, SHA-256 of the whole payload (hash zeroed). */
+        memcpy(out + 84, plain, (size_t)length);
+        memset(out + 52, 0, 32);
+        ldn_sha256(out, (size_t)(84 + length), out + 52);
+        return 84 + length;
+    }
 
     uint8_t key[16], nonce[12] = {0};
     if (!ldn_keys_derive(net->protocol, net->id, 32, 1, key)) return -1;
@@ -146,6 +193,128 @@ int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t
                             out + 52, 16, 1);
     memset(key, 0, sizeof(key));
     return ok == 1 ? 68 + length : -1;
+}
+
+/* ---------------- advertisement decoding (what a real console sends) ---------------- */
+
+static const char kHexDigits[] = "0123456789abcdef";
+
+static size_t append_hex(char *out, size_t cap, size_t used, const uint8_t *data, size_t length)
+{
+    for (size_t i = 0; i < length && used + 3 < cap; ++i) {
+        out[used++] = kHexDigits[data[i] >> 4];
+        out[used++] = kHexDigits[data[i] & 15];
+    }
+    out[used] = 0;
+    return used;
+}
+
+/* Decrypts an advertisement and returns the plaintext payload (server random, security, ...).
+ * Returns the payload length, or 0 when the frame cannot be read with these keys. */
+size_t ldn_advert_plain(const uint8_t *body, size_t len, uint8_t *out, size_t cap)
+{
+    if (!body || !out || len < 68 || memcmp(body, kAdvHeaderMagic, 8)) return 0;
+    unsigned enc = body[45];
+    unsigned size = (unsigned) (body[46] << 8) | body[47];
+    if (size > cap) return 0;
+    if (enc == 1) {
+        if (len < 84 + size) return 0;
+        memcpy(out, body + 84, size);
+        return size;
+    }
+    if (enc != 3) return 0;
+    if (len < 68 + size) return 0;
+    uint8_t key[16], nonce[12] = {0};
+    if (!ldn_keys_derive(3, body + 12, 32, 1, key)) return 0;
+    memcpy(nonce, body + 48, 4);
+    int ok = ldn_aes128_gcm(key, 16, nonce, 12, body + 12, 40, body + 68, size, out,
+                            (uint8_t *) body + 52, 16, 0);
+    memset(key, 0, sizeof(key));
+    return ok == 1 ? size : 0;
+}
+
+int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t cap)
+{
+    if (!body || !out || len < 68 || memcmp(body, kAdvHeaderMagic, 8)) return 0;
+    unsigned version = body[44], enc = body[45];
+    unsigned size = (unsigned)(body[46] << 8) | body[47];
+    unsigned long long commId = 0;
+    for (int i = 0; i < 8; ++i) commId = (commId << 8) | body[12 + i];
+    unsigned scene = (unsigned)(body[22] << 8) | body[23];
+    size_t used = 0;
+    used += (size_t) snprintf(out + used, cap - used,
+                              "session: commid=%016llx scene=%u version=%u enc=%u size=%u\n",
+                              commId, scene, version, enc, size);
+    used = append_hex(out, cap, used, body + 28, 16);
+    used += (size_t) snprintf(out + used, cap - used, "<- ssid (16 B)\n");
+
+    const uint8_t *data = NULL;
+    if (enc == 1) {
+        if (len < 84 + size) return 0;
+        uint8_t copy[2048], digest[32];
+        if (len > sizeof(copy)) return 0;
+        memcpy(copy, body, len);
+        memcpy(digest, body + 52, 32);
+        memset(copy + 52, 0, 32);
+        uint8_t expected[32];
+        ldn_sha256(copy, len, expected);
+        used += (size_t) snprintf(out + used, cap - used, "hash: %s\n",
+                                  memcmp(digest, expected, 32) ? "NON VALIDO" : "valido");
+        data = body + 84;
+    } else if (enc == 3) {
+        if (len < 68 + size) return 0;
+        uint8_t key[16], nonce[12] = {0};
+        static uint8_t buffer[2048];
+        if (size > sizeof(buffer) - 16) return 0;
+        if (!ldn_keys_derive(3, body + 12, 32, 1, key)) return 0;
+        memcpy(nonce, body + 48, 4);
+        int ok = ldn_aes128_gcm(key, 16, nonce, 12, body + 12, 40, body + 68, size, buffer,
+                                (uint8_t *) body + 52, 16, 0);
+        memset(key, 0, sizeof(key));
+        used += (size_t) snprintf(out + used, cap - used, "gcm: %s\n",
+                                  ok == 1 ? "decifrato" : "tag non valido (chiavi sbagliate?)");
+        if (ok != 1) return 1;
+        data = buffer;
+    } else {
+        used += (size_t) snprintf(out + used, cap - used, "enc %u non gestito\n", enc);
+        return 1;
+    }
+
+    if (size < 40) return 1;
+    unsigned count = data[39];
+    unsigned appVersion = (unsigned)(data[26] << 8) | data[27];
+    unsigned channelWord = (unsigned)(data[36] << 8) | data[37];
+    used += (size_t) snprintf(out + used, cap - used,
+                              "room: security=%u policy=%u app_version=%u band=%u channel=%u "
+                              "max=%u count=%u\n",
+                              data[24], data[25], appVersion, channelWord >> 10,
+                              channelWord & 0x3ff, data[38], count);
+    for (unsigned i = 0; i < count && i < 8; ++i) {
+        const uint8_t *m = data + 40 + 48 * i;
+        char name[33];
+        size_t n = 0;
+        for (; n < 32 && m[12 + n]; ++n) name[n] = (char) m[12 + n];
+        name[n] = 0;
+        used += (size_t) snprintf(out + used, cap - used,
+                                  "member %u: ip=%u.%u.%u.%u mac=%02x%02x%02x%02x%02x%02x "
+                                  "index=%u platform=%u name=\"%s\"\n",
+                                  i, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
+                                  m[10], m[11], name);
+    }
+    unsigned appAt = 40 + 48 * count;
+    if (appAt + 2 <= size) {
+        unsigned appLength = (unsigned)(data[appAt] << 8) | data[appAt + 1];
+        if (appAt + 2 + appLength <= size) {
+            used += (size_t) snprintf(out + used, cap - used, "app data: %u B\n  ", appLength);
+            used = append_hex(out, cap, used, data + appAt + 2, appLength);
+            used += (size_t) snprintf(out + used, cap - used, "\n");
+        } else {
+            used += (size_t) snprintf(out + used, cap - used,
+                                      "app data: %u B ma il payload ne ha %u\n", appLength,
+                                      size - appAt - 2);
+        }
+    }
+    return 1;
 }
 
 /* ---------------- host authentication ---------------- */

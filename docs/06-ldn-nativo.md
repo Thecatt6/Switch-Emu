@@ -73,7 +73,11 @@ invariante bionic arm64: p_align>=64 E p_vaddr%64==0 — verificata da `.github/
 | L2 bidirezionale: ARP reply (ip neigh lladdr visibile) | ✅ |
 | DHCP | non serve: la stanza LDN usa IP link-local statici (169.254.x.x, come GB-Link) |
 | associazione con hostapd VENDOR | (fantasma) — vendor è rotto, non usarlo MAI |
-| **monitor su p2p0 + AP attivo insieme** | ❌ il retype monitor uccide i beacon/la stazione dell'AP: **non coesistono su scsc_wlbt** |
+| **esito di `CMD_FRAME`** | ⚠️ **inaffidabile**: nel sorgente del kernel (qcacld-3.0, `wlan_hdd_p2p.c`) `__wlan_hdd_mgmt_tx()` chiama `wlan_cfg80211_mgmt_tx()` e poi **restituisce sempre 0**, scartando lo status. Verificato sul campo: 146 frame "accettati", 0 in onda (cattura con `scan --follow`). La sola verifica valida è lo sniffer |
+| **via alternativa** | qcacld espone il comando `SENDACTIONFRAME` (`wlan_hdd_ioctl.c`), che costruisce lui l'action frame e aborta gli scan in corso: percorso pensato per l'invio immediato di frame action |
+| **monitor "one way"** | qcacld converte una netdev in monitor ma **rifiuta il ritorno** (`SET_INTERFACE` → `EOPNOTSUPP`/`EINVAL`, anche a interfaccia giù). Dopo una cattura `p2p0` resta monitor **fino al riavvio**, e un'interfaccia monitor non può trasmettere (`CMD_FRAME` → `ENETDOWN`). Conseguenza pratica: i test di trasmissione da `p2p0` vanno fatti **prima** di qualsiasi sniff, oppure dopo un riavvio |
+| **canale del monitor** | non si imposta con nl80211 (`EBUSY`/`EINVAL`); il vendor espone `/sys/class/net/<if>/monitor_mode_channel` (`"<canale> <mac_id>"` → `wlan_hdd_set_mon_chan()`) |
+| **monitor su p2p0 + AP attivo insieme** | ❌ il retype monitor uccide i beacon/la stazione dell'AP: **non coesistono su qcacld/qca6490** |
 | injection da monitor (deauth AF_PACKET) | ❌ non arriva al client |
 | TX frame arbitrari | **via nl80211 CMD_FRAME sull'interfaccia AP** (il driver TX-esce assoc-resp costruite da hostapd → path dimostrato; iw 6.17 di questo telefono NON ha `iw dev X frame`) |
 
@@ -108,7 +112,7 @@ corretta solo in un secondo momento): per il JOIN si rifà con `scan trigger fre
   standard è disponibile sul tuo dispositivo
 - ✅ probe v1: **AP, monitor e station supportati dalla radio** (esattamente le capability che
   servono, come un ESP32)
-- ⚠️→✅ probe v4 (Galaxy A53 5G, SM-A536B, Exynos 1280, driver **`scsc_wlbt`** Samsung WLBTA,
+- ⚠️→✅ probe v4 (Galaxy A53 5G, SM-A536B, Exynos 1280, driver **`qcacld-3.0`** (Qualcomm `qca6490`),
   SELinux `u:r:ksu:s0`, CapEff pieno): **TRIGGER_SCAN accettato** e — decodificando i byte grezzi
   dei messaggi — **il dump NON era vuoto**: contiene `SUPPORTED_IFTYPES` (attr 32) come **flag**
   (iftype = tipo dell'attributo, ADHOC/STATION/**AP** visibili +3 oltre il troncamento) e
@@ -182,6 +186,17 @@ grep -iE '^(aes_kek_generation_source|aes_key_generation_source|master_key_00|ma
   /sdcard/prod.keys > /data/local/tmp/ldn.keys
 ```
 
+Prima di avviare la stanza, verifica in due secondi quali chiavi vengono riconosciute (non
+stampa i valori, solo i nomi):
+
+```sh
+./ldndroid keys                        # cerca ldn.keys, poi prod.keys nei percorsi soliti
+./ldndroid keys --keys /sdcard/prod.keys
+```
+
+Esce `0` se ci sono tutte e tre (kek, gen, master12), `1` altrimenti, e dice se il file non è
+leggibile o se i nomi non tornano.
+
 All'avvio il log dice quali chiavi sono state riconosciute:
 
 ```
@@ -202,3 +217,30 @@ Note per il test reale:
   il primo sospetto è la versione del firmware, non il Wi-Fi.
 - La Switch non fa DHCP: il lease serve solo ai telefoni. Una console che entra compare come
   `LDN_ROOM auth request name=… app=… platform=…` e poi `LDN_ROOM member joined index=…`.
+
+## Ruolo client: perché `cmd wifi connect-network` non può entrare nella stanza
+
+La Switch ospita la stanza e il telefono prova a unirsi. La crittografia è verificata
+(scala di chiavi, advertisement reale decifrato, SSID e passphrase derivate), ma
+l'associazione Wi-Fi **non è ottenibile dal framework**:
+
+- l'AP della stanza trasmette con **SSID nullo** nel beacon (32 byte a zero): per questo
+  non compare in nessuna scansione;
+- l'unico modo in cui un AP nascosto può entrare nella *scan cache* è rispondere a una
+  **probe request diretta** con l'SSID. Misurato con lo sniffer: 6 `start-scan` forzati
+  durante una finestra di 24 s → `31 management, 23 probe response`, **zero dalla stanza**
+  (`74:84:69:0d:fd:80`). La console non risponde alle probe;
+- la selezione di rete di Android lavora **solo sui risultati di scansione**, quindi una
+  rete che non ci compare non viene mai scelta, qualunque cosa dica `connect-network`.
+  Il log del supplicant lo documenta: `Scan probed for SSID '<ssid stanza>'` seguito da
+  `Do not use results from externally requested scan operation for network selection`.
+
+Conseguenza: la passphrase derivata non può essere validata con `cmd wifi`. Le tre
+candidate restano non testate e vanno provate con un'associazione pilotata da noi
+(`wpa_supplicant` su un vdev che non sia `wlan0`, oppure `NL80211_CMD_CONNECT` + EAPOL
+nel demone).
+
+Nota di contorno, verificata sul campo: un vdev lasciato in monitor da una run precedente
+**non riceve alcun frame** (non è agganciato al phy), quindi la cattura va fatta dopo averlo
+riciclato passando da station; e `SET_INTERFACE` verso il tipo `0` (UNSPECIFIED) viene
+rifiutato — il ripristino corretto è il tipo `2` (station).

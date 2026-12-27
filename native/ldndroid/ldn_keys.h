@@ -31,16 +31,33 @@ typedef struct {
 /* prod.keys material, stored once and never read back. */
 int ldn_keys_store(const char *name, const uint8_t value[16]); /* 0 ok, -1 unknown name */
 void ldn_keys_status(int *kek, int *gen, int *master00, int *master12);
+/* Forgets every stored key (self-tests hand the keyring back empty). */
+void ldn_keys_clear(void);
 int ldn_keys_supports(int protocol);
 
 /* LDN key ladder: master -> kek -> seed -> gen -> SHA256(data). */
 int ldn_keys_derive(int protocol, const uint8_t *data, size_t len, int advertise, uint8_t out[16]);
 /* CCMP key of the room's Wi-Fi network. */
 int ldn_keys_network(const ldn_network_t *net, uint8_t out[16]);
+/* data/Wi-Fi key of a session: derived from the server random and the room password */
+int ldn_keys_data_key(const uint8_t serverRandom[16], const uint8_t *password, size_t passwordLen,
+                      int protocol, uint8_t out[16]);
+/* plaintext of an advertisement, or 0 when it cannot be read */
+size_t ldn_advert_plain(const uint8_t *body, size_t len, uint8_t *out, size_t cap);
 
 /* Advertisement encoding (protocol 3, version 4) — the action-frame body. */
 int ldn_advert_encode(const ldn_network_t *net, const uint8_t nonce4[4], uint8_t *out, size_t cap,
                       uint8_t *work, size_t work_cap);
+/* Same, choosing the encryption type advertised in the header: 3 = AES-GCM (default, what
+ * GB-Link sends), 1 = plain. A title that never enabled AES-GCM may only accept 1. */
+int ldn_advert_encode_ex(const ldn_network_t *net, const uint8_t nonce4[4], int encType,
+                         uint8_t *out, size_t cap, uint8_t *work, size_t work_cap);
+
+/* Decodes an advertisement body captured from a console (the action-frame body, starting at the
+ * vendor category byte) into a human-readable report: session info, and with the real keys the
+ * participant list and the application data. This is how our own advertisement gets compared
+ * with a real one. Returns 1 on success, 0 when the body is not an LDN advertisement. */
+int ldn_advert_decode_report(const uint8_t *body, size_t len, char *out, size_t cap);
 
 /* Host authentication (protocol 3): parse a join request, build the response. */
 typedef struct {
