@@ -46,18 +46,32 @@ binario dinamico fallirebbe con `GLIBC_2.xx not found`.
 # 1. il gestore di rete non deve possedere la scheda
 sudo service connman stop        # antiX
 pkill wpa_supplicant             # Puppy / altri (se presente)
-rfkill list                      # se la radio è soft-bloccata: rfkill unblock all
 
-# 2. come si chiama l'interfaccia, e la radio c'è davvero?
-ip -br link
-iw dev                           # deve elencare un phy e l'interfaccia
+# 2. tutto in un comando: interfaccia, driver, rfkill, altri proprietari, dominio
+#    regolamentare, chiavi, ext features del wiphy e una scansione vera
+./ldndroid preflight
 
-# 3. il momento della verità
-sh host/detect.sh                # verdetto sul driver in uso
-./ldndroid probe                 # scansione, NEW_KEY, control port
+# 3. solo se preflight dice che va tutto bene
 ./ldndroid scan                  # la stanza, quando la console è in ricerca locale
-./ldndroid join <bssid> <ssid> <data-key-hex> wlan0 --channel 11
+./ldndroid join <bssid> <ssid> <data-key-hex> --channel 11
 ```
+
+`preflight` è fatto apposta per non scoprire i problemi uno per run. Ogni riga è `[ok]`, `[!]`
+(avviso, si può proseguire) o `[no]` (bloccante), e in fondo stampa il comando `join` già con il
+nome giusto dell'interfaccia. Controlla, nell'ordine:
+
+| controllo | perché conta |
+|---|---|
+| interfaccia wireless, cercata da sola | Debian la chiama `wlp1s0`: un `wlan0` inesistente sembrava un guasto della radio |
+| driver **in uso**, letto dal symlink di sysfs | `mt7921e`/`rtw89_*` = mac80211; `ath10k`/`qcacld`/`brcmfmac` = fullmac, e lì si smette |
+| presenza di `phy80211` | se manca, non è una radio mac80211 |
+| versione del kernel | `rtw89` vuole ≥ 5.16 |
+| `rfkill` | una radio soft-bloccata fa fallire tutto senza dire perché |
+| processi che possiedono la radio | la regola del proprietario unico |
+| dominio regolamentare | il canale 11 dev'essere consentito |
+| chiavi della console | senza `prod.keys` non si deriva né si decifra un advertisement |
+| ext features del wiphy | `--eapol` esiste solo se il driver lo dichiara |
+| una **scansione vera** con la cache | driver, firmware, rfkill e proprietario si vedono tutti qui, insieme |
 
 Se `iw dev` non mostra niente, o `detect.sh` non trova nessuna interfaccia wireless, il problema
 non è nostro: manca il driver o il **firmware**. Si guarda così:

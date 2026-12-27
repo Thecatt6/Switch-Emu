@@ -1,5 +1,6 @@
 /* ldndroid: radio scan engine (M2). MPL-2.0 original code. */
 #include "wifi.h"
+#include "ldn_keys.h"
 
 static int iface_flags(const char *name, short set, short clear);
 static int nl_set_interface_type(int fd, int family, int ifindex, unsigned type);
@@ -1749,6 +1750,8 @@ int wifi_sniff_adv(unsigned seconds, int channel)
 /* ---------------- M3a: AP through the system's vendor hostapd ---------------- */
 
 #include <fcntl.h>
+#include <stdarg.h>
+#include <dirent.h>
 #include <signal.h>
 #include <sys/wait.h>
 
@@ -2550,6 +2553,9 @@ struct JoinBss {
     char ssid[33];
 };
 
+/* how many BSS the last dump carried, whatever the filter: preflight reports it */
+static int sLastScanCount;
+
 static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct JoinBss *out)
 {
     struct {
@@ -2635,6 +2641,7 @@ static int nl_scan_lookup(int fd, int family, const uint8_t bssid[6], struct Joi
         }
     }
 done:
+    sLastScanCount = seenBss;
     if (dumpError)
         printf("join: dump: errore %s\n", strerror(dumpError < 0 ? -dumpError : dumpError));
     else if (!seenBss && !found)
@@ -2665,12 +2672,271 @@ static int join_wait_scan(int fd, int family, int seconds)
     return -1;
 }
 
+/* ---------------- preflight: every check that can fail before the room ---------------- */
+
+static int path_exists(const char *path)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    fclose(file);
+    return 1;
+}
+
+static int read_trimmed(const char *path, char *out, size_t cap)
+{
+    out[0] = 0;
+    FILE *file = fopen(path, "r");
+    if (!file) return -errno;
+    if (!fgets(out, (int) cap, file)) out[0] = 0;
+    fclose(file);
+    size_t len = strlen(out);
+    while (len && (out[len - 1] == '\n' || out[len - 1] == ' ' || out[len - 1] == '\t')) out[--len] = 0;
+    return 0;
+}
+
+/* [ok] / [!] warning / [no] blocking, one line each: a live session answers all of them at once
+ * instead of one failed run at a time. */
+static int sPreflightBlocking;
+
+static void say(int level, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    printf("%s ", level == 0 ? "[ok]" : level == 1 ? "[!] " : "[no]");
+    vprintf(format, args);
+    printf("\n");
+    va_end(args);
+    if (level == 2) ++sPreflightBlocking;
+}
+
+/* The interface name is the first thing that breaks a live session: Debian names it wlp1s0, so
+ * every command that assumes wlan0 fails for a reason that has nothing to do with LDN. */
+int wifi_iface_auto(char *out, size_t cap)
+{
+    DIR *dir = opendir("/sys/class/net");
+    if (!dir) return -ENOENT;
+    struct dirent *entry;
+    int found = -ENODEV;
+    while ((entry = readdir(dir))) {
+        if (entry->d_name[0] == '.') continue;
+        char path[128];
+        snprintf(path, sizeof(path), "/sys/class/net/%.32s/phy80211", entry->d_name);
+        int wireless = path_exists(path);
+        if (!wireless) {
+            snprintf(path, sizeof(path), "/sys/class/net/%.32s/wireless", entry->d_name);
+            wireless = path_exists(path);
+        }
+        if (!wireless) continue;
+        snprintf(out, cap, "%.*s", (int) (cap - 1), entry->d_name);
+        found = 0;
+        break;
+    }
+    closedir(dir);
+    return found;
+}
+
+/* Which drivers accept a connect that userspace finishes: mac80211 ones do, the fullmac ones keep
+ * the four-way in firmware and answer with their own status (the phone's 1025). */
+static int driver_verdict(const char *driver)
+{
+    static const char *const good[] = {"iwlwifi", "mt76", "mt7921", "mt7922", "mt76x2", "rtw88",
+                                       "rtw89", "ath9k", "ath5k", "rt2800", "rt73", "zd1211",
+                                       "rtl8xxxu", "carl9170"};
+    static const char *const bad[] = {"ath10k", "ath11k", "ath12k", "qcacld", "wlan",
+                                      "brcmfmac", "brcm", "mwifiex", "rtl8188eu", "rtl8812au"};
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i)
+        if (!strncmp(driver, good[i], strlen(good[i]))) return 0;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        if (!strncmp(driver, bad[i], strlen(bad[i]))) return 2;
+    return 1;
+}
+
+/* Who else is holding the interface. The rule of one owner exists because on the phone two owners
+ * left the radio unusable; here it is only a warning, because we can still stop them. */
+static void check_owners(void)
+{
+    static const char *const names[] = {"wpa_supplicant", "NetworkManager", "connman", "iwd",
+                                        "wpa_cli", "wicd", "dhcpcd"};
+    DIR *dir = opendir("/proc");
+    if (!dir) return;
+    struct dirent *entry;
+    int reported = 0;
+    while ((entry = readdir(dir))) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        char path[64], comm[64];
+        snprintf(path, sizeof(path), "/proc/%.16s/comm", entry->d_name);
+        if (read_trimmed(path, comm, sizeof(comm))) continue;
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            if (strncmp(comm, names[i], strlen(names[i]))) continue;
+            if (!reported) say(1, "altri processi hanno la radio: fermali prima del join");
+            printf("      %s (pid %s)\n", comm, entry->d_name);
+            reported = 1;
+            break;
+        }
+    }
+    closedir(dir);
+    if (!reported) say(0, "nessun gestore di rete attivo: la radio e' nostra");
+}
+
+static void check_rfkill(void)
+{
+    int found = 0;
+    for (int i = 0; i < 12; ++i) {
+        char path[96], type[32], value[8];
+        snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%d/type", i);
+        if (read_trimmed(path, type, sizeof(type)) || strcmp(type, "wlan")) continue;
+        found = 1;
+        int soft = 0, hard = 0;
+        snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%d/soft", i);
+        if (!read_trimmed(path, value, sizeof(value))) soft = atoi(value);
+        snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%d/hard", i);
+        if (!read_trimmed(path, value, sizeof(value))) hard = atoi(value);
+        if (hard) say(2, "rfkill%d: radio bloccata dall'interruttore (hard) — va sbloccata a mano", i);
+        else if (soft) say(2, "rfkill%d: radio bloccata via software — 'rfkill unblock all'", i);
+        else say(0, "rfkill%d: radio sbloccata", i);
+    }
+    if (!found) say(1, "rfkill non espone nessuna radio wlan (normale se il modulo carica piu' tardi)");
+}
+
+int wifi_preflight(const char *ifname)
+{
+    sPreflightBlocking = 0;
+    char name[32] = "";
+    if (ifname && *ifname && sysfs_ifindex(ifname)) {
+        snprintf(name, sizeof(name), "%.31s", ifname);
+        say(0, "interfaccia %s (indicata)", name);
+    } else if (!wifi_iface_auto(name, sizeof(name))) {
+        say(0, "interfaccia wireless trovata: %s%s", name,
+            ifname && *ifname ? " (quella indicata non esiste)" : "");
+    } else {
+        say(2, "nessuna interfaccia wireless: modulo non caricato, firmware mancante o radio spenta");
+        printf("      controlla:  lspci -nnk | grep -A3 -i network   e   dmesg | grep -i firmware\n");
+        return -ENODEV;
+    }
+    int ifindex = sysfs_ifindex(name);
+    if (!ifindex) {
+        say(2, "%s non ha un ifindex: interfaccia non utilizzabile", name);
+        return -ENODEV;
+    }
+
+    /* driver in use, read from the sysfs symlink: it is the honest answer, not the marketing name */
+    char path[128], link[160], driver[64] = "?";
+    snprintf(path, sizeof(path), "/sys/class/net/%s/device/driver", name);
+    ssize_t linkLength = readlink(path, link, sizeof(link) - 1);
+    if (linkLength > 0) {
+        link[linkLength] = 0;
+        const char *slash = strrchr(link, '/');
+        snprintf(driver, sizeof(driver), "%.63s", slash ? slash + 1 : link);
+    }
+    snprintf(path, sizeof(path), "/sys/class/net/%s/phy80211", name);
+    int mac80211 = path_exists(path);
+    int verdict = driver_verdict(driver);
+    if (verdict == 0)
+        say(0, "driver %s: mac80211, accetta un connect concluso da userspace", driver);
+    else if (verdict == 2)
+        say(2, "driver %s: fullmac, il quattro fasi resta nel firmware (come il telefono)", driver);
+    else
+        say(1, "driver %s: non classificato, da provare", driver);
+    if (!mac80211) say(1, "manca /sys/class/net/%s/phy80211: non sembra una radio mac80211", name);
+
+    char release[64] = "";
+    if (!read_trimmed("/proc/sys/kernel/osrelease", release, sizeof(release)))
+        say(0, "kernel %s", release);
+    else
+        say(1, "kernel: versione non leggibile");
+
+    check_rfkill();
+
+    char regdom[16] = "";
+    if (!read_trimmed("/sys/module/cfg80211/parameters/ieee80211_regdom", regdom, sizeof(regdom)))
+        say(0, "dominio regolamentare %s%s", regdom,
+            strcmp(regdom, "00") ? "" : " (00 = mondiale: puo' rifiutare canali 12-13)");
+    else
+        say(1, "dominio regolamentare non leggibile (cfg80211 non caricato?)");
+
+    check_owners();
+
+    int kek, gen, m00, m12;
+    ldn_keys_status(&kek, &gen, &m00, &m12);
+    if (kek && gen && m12)
+        say(0, "chiavi della console caricate (kek/gen/master12)");
+    else
+        say(1, "chiavi della console assenti: per il join basta il data key, ma senza chiavi non si "
+               "puo' derivare ne' decifrare un advertisement");
+
+    /* the wire: the same socket the join uses, so a failure here is a failure before the air */
+    int fd = nl_open();
+    if (fd < 0) {
+        say(2, "netlink / nl80211 non disponibile (%s)", strerror(-fd));
+    } else {
+        int family = nl_resolve(fd);
+        if (family < 0) {
+            say(2, "famiglia nl80211 non risolta (%s)", strerror(-family));
+        } else {
+            uint8_t ext[16];
+            int extLength = nl_get_ext_features(fd, family, ifindex, ext, (int) sizeof(ext));
+            if (extLength > 0)
+                say(0, "wiphy: PMK al firmware %s, control port via netlink %s",
+                    nl_ext_feature_isset(ext, extLength, LDN_EXT_4WAY_HANDSHAKE_STA_PSK) ? "si" : "no",
+                    nl_ext_feature_isset(ext, extLength, LDN_EXT_CONTROL_PORT_OVER_NL80211) ? "si"
+                                                                                           : "no");
+            else
+                say(1, "ext features non leggibili (%s)", strerror(-extLength));
+
+            int scanError = nl_trigger_scan(fd, family);
+            if (scanError && scanError != -EBUSY)
+                say(2, "TRIGGER_SCAN rifiutata (%s)", strerror(-scanError));
+            else {
+                int event = join_wait_scan(fd, family, 10);
+                if (event == 0)
+                    say(2, "la scansione e' stata ABORTITA dal sistema: qualcosa possiede la radio");
+                else if (event < 0)
+                    say(1, "nessun evento di fine scansione in 10 s");
+                struct JoinBss dummy;
+                memset(&dummy, 0, sizeof(dummy));
+                nl_scan_lookup(fd, family, (const uint8_t *) "\0\0\0\0\0\0", &dummy);
+                if (sLastScanCount > 0)
+                    say(0, "la cache di scansione contiene %d reti: driver, firmware e radio "
+                           "funzionano", sLastScanCount);
+                else
+                    say(2, "la cache di scansione e' vuota: driver o firmware non funzionano");
+            }
+        }
+        close(fd);
+    }
+
+    printf("\n");
+    if (sPreflightBlocking) {
+        printf("preflight: %d controlli da sistemare — non e' ancora il momento di provare la stanza\n",
+               sPreflightBlocking);
+        return -1;
+    }
+    printf("preflight: tutto a posto. Prossimo comando:\n  ldndroid join <bssid> <ssid> <data-key> %s "
+           "--channel <canale>\n", name);
+    return 0;
+}
+
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
               unsigned freq, int seconds, int plain, const uint8_t *pmk)
 {
     if (!ssid || !*ssid || strlen(ssid) > 32) return -EINVAL;
-    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : wlan_ifindex();
-    if (!ifindex) return -ENODEV;
+    /* Debian calls it wlp1s0, not wlan0: an interface name that does not exist must not look like
+     * a radio failure. Explicit name first, then whatever the kernel exposes. */
+    char autoName[32];
+    int ifindex = ifname && *ifname ? sysfs_ifindex(ifname) : 0;
+    if (!ifindex && !wifi_iface_auto(autoName, sizeof(autoName))) {
+        ifindex = sysfs_ifindex(autoName);
+        if (ifindex) {
+            printf("join: interfaccia %s (scelta automaticamente)\n", autoName);
+            ifname = autoName;
+        }
+    }
+    if (!ifindex) ifindex = wlan_ifindex();
+    if (!ifindex) {
+        printf("join: nessuna interfaccia wireless: guarda il nome con 'ip -br link' e passalo come "
+               "ultimo argomento, oppure lancia prima 'preflight'\n");
+        return -ENODEV;
+    }
     int fd = nl_open();
     if (fd < 0) return fd;
     int family = nl_resolve(fd);

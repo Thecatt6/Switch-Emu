@@ -78,6 +78,14 @@ int wifi_iface_type_from_name(const char *typeName);
 int wifi_assoc(const char *ifname, const uint8_t bssid[6], const char *ssid,
                const char *passphrase, int scanSeconds, unsigned freqHint);
 int wifi_eapol_watch(const char *ifname, int seconds);
+/* Everything that can fail before the room: interface (auto-detected), driver, rfkill, other owners
+ * of the radio, regulatory domain, console keys, nl80211 family, and one real scan. Returns 0 when
+ * the next thing to do is the join itself. */
+int wifi_preflight(const char *ifname);
+
+/* First interface with a phy80211/wireless node, or -ENODEV. */
+int wifi_iface_auto(char *out, size_t cap);
+
 int wifi_join(const char *ifname, const uint8_t bssid[6], const char *ssid, const uint8_t key[16],
               unsigned freq, int seconds, int plain, const uint8_t *pmk);
 /* set only by --force: allows the destructive channel ladder (down wlan0, disable Wi-Fi) */

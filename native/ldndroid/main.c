@@ -691,6 +691,10 @@ int main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "host")) {
         return host_standalone(argc, argv);
     }
+    if (argc >= 2 && !strcmp(argv[1], "preflight")) {
+        /* one command that answers every question a live session used to answer with a failed run */
+        return wifi_preflight(argc > 2 ? argv[2] : NULL) ? 1 : 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "serve")) {
         int port = DEFAULT_PORT;
         for (int i = 2; i + 1 < argc; i += 2) {
@@ -744,6 +748,8 @@ int main(int argc, char **argv)
             "             davvero i frame che accetta (dont_wait_ack non lo direbbe)\n"
             "  selftest: prova un modulo alla volta (crypto-ladder, appdata, pia-crypto,\n"
             "             pia-modules, all)\n"
+            "       | ldndroid preflight [ifname]   interfaccia, driver, rfkill, proprietari della\n"
+            "       |                              radio, dominio, chiavi e una scansione vera\n"
             "       | ldndroid serve [--port N]\n");
     return 2;
 }
