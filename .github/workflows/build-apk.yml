@@ -28,6 +28,18 @@ jobs:
           LDND_STATIC=1 ./scripts/build-ldndroid.sh --host
           ldd native/ldndroid/bin/host/ldndroid 2>&1 | grep -q "not a dynamic executable"
           ./native/ldndroid/bin/host/ldndroid selftest
+          ls -l native/ldndroid/bin/host/ldndroid
+          sha256sum native/ldndroid/bin/host/ldndroid
+
+      # The live USB has no compiler, no git and an older glibc: this artifact is the daemon,
+      # static, built here and downloaded from the run page. host/live-usb.md is the consumer.
+      - name: Upload the static daemon (x86_64, runs on any Linux)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ldndroid-linux-x86_64-static
+          path: native/ldndroid/bin/host/ldndroid
+          if-no-files-found: error
+          retention-days: 90
 
   apk:
     runs-on: ubuntu-latest

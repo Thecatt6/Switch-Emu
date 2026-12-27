@@ -16,19 +16,25 @@ ti diverti a montare moduli, non come primo tentativo.
 
 ## Il trucco che toglie la compilazione dal live
 
-Su questo PC Windows c'è **WSL**, che compila benissimo anche se non può toccare la radio. Quindi:
+Il binario lo costruisce **la CI**, dove il compilatore c'è già e dove i self-test devono comunque
+passare. Non serve compilare né sul PC né nel live.
 
-1. in WSL (Ubuntu), si compila **statico**:
-
-```sh
-git clone https://github.com/Thecatt6/Switch-Emu && cd Switch-Emu
-LDND_STATIC=1 sh scripts/build-ldndroid.sh --host
-ldd native/ldndroid/bin/host/ldndroid   # deve dire "not a dynamic executable"
-./native/ldndroid/bin/host/ldndroid selftest   # deve finire con "== selftest: PASS =="
-```
-
-2. il binario (`~1.3 MB`) si copia sullo stick, che sia FAT32/ext4 non importa:
+1. GitHub → **Actions** → run più recente del workflow *Build Android APK* → sezione **Artifacts**
+   → scaricare **`ldndroid-linux-x86_64-static`** (zip, ~1.3 MB);
+2. scompattarlo **sullo stick**, che sia FAT32/ext4 non importa, e renderlo eseguibile
+   (`chmod +x ldndroid` — su FAT32 non c'è il bit di esecuzione, quindi da lì va lanciato con `sh`
+   oppure copiato prima su una partizione Linux);
 3. nel live non si compila, non serve `git`, non serve `apt`: si esegue e basta.
+
+Il job stampa anche lo `sha256sum` nel log: dopo aver scaricato, `sha256sum ldndroid` deve
+combaciare, così si sa che il file arrivato sullo stick è quello che ha passato i test.
+
+Il binario è **statico** proprio per questo: `ldd` dice `not a dynamic executable`, quindi non
+dipende dalla glibc del live, che è quasi sempre più vecchia di quella della CI.
+
+Se un giorno servisse una variante compilata a mano (o senza rete), lo stesso comando funziona in
+WSL o in un container: `LDND_STATIC=1 sh scripts/build-ldndroid.sh --host`, poi
+`./native/ldndroid/bin/host/ldndroid selftest` deve finire con `== selftest: PASS ==`.
 
 Statico non è un vezzo: le glibc dei live sono spesso più vecchie di quella di Ubuntu in WSL, e un
 binario dinamico fallirebbe con `GLIBC_2.xx not found`.
