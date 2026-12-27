@@ -2,11 +2,11 @@ name: Daemon (host + static)
 
 # The fast one: no Android SDK, no NDK, no Gradle, no submodule. It builds the daemon for the host,
 # runs every self-test module and publishes the static x86_64 binary that a live USB runs
-# (host/live-usb.md). Every push and every pull request goes through here.
+# (host/live-usb.md). Every push goes through here: the work happens on a branch of this repo, so a
+# pull_request trigger would only run the same commit twice.
 on:
   push:
     branches: ['**']
-  pull_request:
   workflow_dispatch:
 
 concurrency:
